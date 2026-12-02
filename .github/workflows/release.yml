@@ -19,7 +19,7 @@ jobs:
             os: windows-latest
             package_cmd: npx electron-builder --win nsis portable --x64 --publish never
           - name: mac-arm64
-            os: macos-14
+            os: macos-15
             package_cmd: npx electron-builder --mac dmg --arm64 --publish never
     runs-on: ${{ matrix.os }}
     steps:

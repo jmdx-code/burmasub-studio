@@ -62,5 +62,5 @@ npm run package:mac   # macOS arm64 DMG
 
 ## 自动构建与发布（GitHub Actions）
 
-- `.github/workflows/ci.yml`：每次推送到 `main` / `master` 或发起 PR 时，在 `windows-latest` 与 `macos-14` 上自动执行 `npm ci`、`npm run typecheck`、`npx vitest run` 与 `npm run build`。
+- `.github/workflows/ci.yml`：每次推送到 `main` / `master` 或发起 PR 时，在 `windows-latest` 与 `macos-15` 上自动执行 `npm ci`、`npm run typecheck`、`npx vitest run` 与 `npm run build`。
 - `.github/workflows/release.yml`：推送 `v*` 标签（例如 `git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0`）或在 Actions 页面手动触发 `workflow_dispatch`，自动构建 Windows x64（NSIS + Portable）与 macOS arm64（DMG）安装包，并发布到对应 GitHub Release。
