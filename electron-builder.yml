@@ -1,19 +1,32 @@
 appId: com.burmasub.studio
 productName: "批量对字幕-缅甸语版"
+compression: maximum
 asar: true
 asarUnpack:
   - "**/node_modules/onnxruntime-node/**"
   - "**/node_modules/ffmpeg-static/**"
+electronLanguages:
+  - "en-US"
+  - "zh-CN"
 directories:
   output: release
   buildResources: build
 files:
   - "dist/**"
+  - "!dist/**/*.map"
   - "build/**"
   - "package.json"
+  - "!node_modules/onnxruntime-node/lib"
+  - "!node_modules/onnxruntime-node/script"
+  - "!node_modules/onnxruntime-node/bin/napi-v6/linux"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.{ts,cts,mts,tsx}"
 win:
   icon: build/icon.ico
   artifactName: "BurmaSub-Studio-${version}-win-${arch}.${ext}"
+  files:
+    - "!node_modules/onnxruntime-node/bin/napi-v6/darwin"
+    - "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64"
   target:
     - target: dir
       arch:
@@ -25,6 +38,9 @@ mac:
   icon: build/icon.png
   category: public.app-category.video
   artifactName: "BurmaSub-Studio-${version}-mac-${arch}.${ext}"
+  files:
+    - "!node_modules/onnxruntime-node/bin/napi-v6/win32"
+    - "!node_modules/onnxruntime-node/bin/napi-v6/darwin/x64"
   target:
     - target: dmg
       arch:
