@@ -99,7 +99,9 @@ export function App() {
           store.setModal({ type: 'cleaner', rowId: store.activeRowId })
         }
         onOpenSettings={(tab) => store.setModal({ type: 'settings', tab })}
-        onStartBatch={() => void store.startBatchAlignment()}
+        onDeleteSelected={store.removeSelectedRows}
+        onStartBatch={() => void store.startBatchAlignment('auto')}
+        onStartNewBatch={() => void store.startBatchAlignment('new')}
         onStopBatch={() => void store.cancelBatchAlignment()}
         onExportBatch={() => void store.exportBatchSrt()}
       />
@@ -136,6 +138,7 @@ export function App() {
             onSortNatural={store.sortRowsNatural}
             onMoveRow={store.moveRow}
             onRemoveRow={store.removeRow}
+            onRemoveSelectedRows={store.removeSelectedRows}
             onToggleRowLock={store.toggleRowLock}
             onUpdateRowScript={(rowId, raw) =>
               store.updateRowScript(rowId, raw)

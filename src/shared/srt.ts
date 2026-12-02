@@ -1,3 +1,5 @@
+import { splitBurmeseLinesSyllableSafe } from './burmese-text.js';
+
 export interface ParsedSrtCue {
   index: number;
   startMs: number;
@@ -14,6 +16,35 @@ export interface SrtSerializableCue {
 
 export interface SerializeSrtOptions {
   utf8Bom?: boolean;
+  autoWrapLines?: boolean;
+  maxLineSyllables?: number;
+}
+
+/**
+ * Wrap a single SRT cue into balanced 2-3 display lines (keeping parenthesized citations intact).
+ */
+export function wrapSrtCueText(text: string, maxLineSyllables = 8): string {
+  const normalized = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!normalized) return '';
+  const maxSyllables = Math.max(4, Math.floor(maxLineSyllables));
+  const outLines: string[] = [];
+  for (const para of normalized.split('\n')) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    const wrapped = splitBurmeseLinesSyllableSafe(trimmed, {
+      maxSyllables,
+      preferPunctuationBreaks: true,
+      trailingParenTolerance: 0,
+    });
+    if (wrapped.length > 0) {
+      outLines.push(...wrapped);
+    } else {
+      outLines.push(trimmed);
+    }
+  }
+  return outLines.join('\n');
 }
 
 /**
@@ -127,13 +158,18 @@ export function serializeSrt(
   if (cues.length === 0) {
     return bom;
   }
+  const autoWrapLines = Boolean(options?.autoWrapLines);
+  const maxLineSyllables = options?.maxLineSyllables ?? 8;
   const body =
     cues
       .map((cue, i) => {
         const idx = cue.index ?? i + 1;
         const start = formatSrtTime(cue.startMs);
         const end = formatSrtTime(Math.max(cue.startMs, cue.endMs));
-        return `${idx}\n${start} --> ${end}\n${cue.text}`;
+        const cueText = autoWrapLines
+          ? wrapSrtCueText(cue.text, maxLineSyllables)
+          : cue.text;
+        return `${idx}\n${start} --> ${end}\n${cueText}`;
       })
       .join('\n\n') + '\n';
   return bom + body;

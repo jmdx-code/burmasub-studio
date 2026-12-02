@@ -173,6 +173,33 @@ describe('boundary-refiner', () => {
     }
   });
 
+  it('supports 150ms onset backtrack + 5ms minGapMs without jumping across silence into previous cue', () => {
+    const audio = makeAudioFeatures(4000, [
+      { startMs: 300, endMs: 900 },
+      // Real silence between 900ms and 980ms; new cue onset begins at 980ms, 120ms before rawStartMs=1100ms
+      { startMs: 980, endMs: 2200 },
+    ]);
+
+    const rawCues: RawAlignedCue[] = [
+      makeRawCue({ index: 1, rawStartMs: 300, rawEndMs: 880 }),
+      makeRawCue({ index: 2, rawStartMs: 1100, rawEndMs: 2200 }),
+    ];
+
+    const { cues } = refineAlignmentBoundaries(
+      rawCues,
+      audio,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(DEFAULT_ALIGNMENT_SETTINGS.onsetBacktrackMs).toBe(150);
+    expect(DEFAULT_ALIGNMENT_SETTINGS.minGapMs).toBe(5);
+    expect(DEFAULT_ALIGNMENT_SETTINGS.skipLockedRows).toBe(false);
+    // Should backtrack to 980ms (full onset of cue 2) without jumping back across silence into cue 1 (<=900ms)
+    expect(cues[1]?.startMs).toBe(980);
+    expect(cues[0]!.endMs).toBeLessThanOrEqual(
+      cues[1]!.startMs - DEFAULT_ALIGNMENT_SETTINGS.minGapMs,
+    );
+  });
+
   it('populates 4-metric acoustic QA flags and severity accurately', () => {
     const audio = makeAudioFeatures(10000, [
       // Cue 1: strong speech

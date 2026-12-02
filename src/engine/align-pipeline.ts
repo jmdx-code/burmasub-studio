@@ -220,6 +220,7 @@ export async function alignAudioAndScript(
     lines: input.scriptLines,
     pronunciationDict,
     starFrequency,
+    ignoreParenthesizedNotes: settings.ignoreParenthesizedNotes,
   });
 
   // 5. Refine boundaries + 4-metric QA gate

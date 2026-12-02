@@ -121,7 +121,9 @@ export function SettingsModal({
       ...prev,
       [key]: value,
       preset:
-        key === 'skipLockedRows' || key === 'reservedCpuCores'
+        key === 'skipLockedRows' ||
+        key === 'ignoreParenthesizedNotes' ||
+        key === 'reservedCpuCores'
           ? prev.preset
           : 'custom',
     }));
@@ -132,6 +134,7 @@ export function SettingsModal({
     setAlignment((prev) => ({
       ...base,
       skipLockedRows: prev.skipLockedRows,
+      ignoreParenthesizedNotes: prev.ignoreParenthesizedNotes,
       reservedCpuCores: prev.reservedCpuCores,
     }));
   };
@@ -520,6 +523,23 @@ export function SettingsModal({
                   />
                   <span className="font-medium">
                     重新批量处理时自动跳过「已手动调整锁定」的行
+                  </span>
+                </label>
+
+                <label className="rounded-[6px] border border-[#DDE2EA] bg-[#FFFFFF] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px] text-[#1C2026] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alignment.ignoreParenthesizedNotes}
+                    onChange={(e) =>
+                      updateAlignmentField(
+                        'ignoreParenthesizedNotes',
+                        e.target.checked,
+                      )
+                    }
+                    className="w-4 h-4 accent-[#2563EB] rounded cursor-pointer"
+                  />
+                  <span className="font-medium">
+                    对齐时忽略括号内经文章节/注释（如 `(ရှင်ယောဟန် ၁၄:၁၄)`，导出字幕仍完整保留）
                   </span>
                 </label>
               </div>
@@ -926,6 +946,45 @@ export function SettingsModal({
                     </p>
                   </div>
                 </label>
+
+                <div className="rounded-[6px] border border-[#DDE2EA] bg-[#FFFFFF] p-3.5 space-y-3">
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportPref.autoWrapLines}
+                      onChange={(e) =>
+                        setExportPref((p) => ({
+                          ...p,
+                          autoWrapLines: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#2563EB] rounded cursor-pointer"
+                    />
+                    <div>
+                      <p className="text-[13px] font-medium text-[#1C2026]">
+                        导出 SRT 自动折行（单条字幕自动分成 2～3 行显示）
+                      </p>
+                      <p className="text-[12px] text-[#5E6877]">
+                        在音节安全与括号章节完整的前提下，将较长的单条字幕自动折成均衡的 2～3 行，便于视频画面居中排版。
+                      </p>
+                    </div>
+                  </label>
+
+                  {exportPref.autoWrapLines && (
+                    <div className="pl-7">
+                      <NumberStepper
+                        label="单行上限音节数 (推荐 8～10)"
+                        value={exportPref.maxLineSyllables}
+                        min={4}
+                        max={20}
+                        step={1}
+                        onChange={(v) =>
+                          setExportPref((p) => ({ ...p, maxLineSyllables: v }))
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-2.5">
                   <p className="text-[12px] font-semibold text-[#1C2026]">

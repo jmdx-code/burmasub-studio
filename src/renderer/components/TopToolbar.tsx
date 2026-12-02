@@ -6,6 +6,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Trash2,
 } from 'lucide-react';
 import type { ModelStatus } from '../../shared/types';
 import type { ActiveModalState } from '../state/useStudioStore';
@@ -17,14 +18,18 @@ interface TopToolbarProps {
     doneCount: number;
     qaWarningCount: number;
     exportableCount: number;
+    selectedCount: number;
     runnableCount: number;
+    runnableNewCount: number;
   };
   batchRunning: boolean;
   onImportFiles: () => void;
   onImportFolder: () => void;
   onOpenCleaner: () => void;
   onOpenSettings: (tab: Extract<ActiveModalState, { type: 'settings' }>['tab']) => void;
+  onDeleteSelected: () => void;
   onStartBatch: () => void;
+  onStartNewBatch: () => void;
   onStopBatch: () => void;
   onExportBatch: () => void;
 }
@@ -37,7 +42,9 @@ export function TopToolbar({
   onImportFolder,
   onOpenCleaner,
   onOpenSettings,
+  onDeleteSelected,
   onStartBatch,
+  onStartNewBatch,
   onStopBatch,
   onExportBatch,
 }: TopToolbarProps) {
@@ -101,7 +108,7 @@ export function TopToolbar({
           </span>
         </button>
 
-        <div className="hidden lg:inline-flex items-center gap-2 px-2.5 py-1 rounded-[6px] bg-[#EEF1F5] border border-[#DDE2EA] text-[12px] text-[#5E6877] font-mono-tabular whitespace-nowrap">
+        <div className="hidden min-[1380px]:inline-flex items-center gap-2 px-2.5 py-1 rounded-[6px] bg-[#EEF1F5] border border-[#DDE2EA] text-[12px] text-[#5E6877] font-mono-tabular whitespace-nowrap">
           <span>
             <strong className="text-[#1C2026] font-semibold">
               {batchSummary.totalCount}
@@ -166,10 +173,30 @@ export function TopToolbar({
           type="button"
           data-testid="toolbar-settings"
           onClick={() => onOpenSettings('alignment')}
-          className="h-8 px-2.5 xl:px-3 rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] hover:bg-[#EEF1F5] text-[#1C2026] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+          className="h-8 px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] hover:bg-[#EEF1F5] text-[#1C2026] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-[#5E6877]" />
           <span>对齐设置</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="toolbar-delete-selected"
+          onClick={onDeleteSelected}
+          disabled={batchRunning || batchSummary.selectedCount === 0}
+          title={
+            batchSummary.selectedCount > 0
+              ? `批量删除已勾选的 ${batchSummary.selectedCount} 行素材`
+              : '请先勾选要删除的素材行'
+          }
+          className="h-8 px-2 rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] hover:bg-[#FEE2E2] hover:border-[#FCA5A5] hover:text-[#DC2626] disabled:opacity-45 disabled:hover:bg-[#FFFFFF] disabled:hover:border-[#DDE2EA] disabled:hover:text-[#5E6877] disabled:cursor-not-allowed text-[#5E6877] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          {batchSummary.selectedCount > 0 && (
+            <span className="font-mono-tabular text-[11px] font-semibold">
+              {batchSummary.selectedCount}
+            </span>
+          )}
         </button>
 
         {batchRunning ? (
@@ -183,16 +210,44 @@ export function TopToolbar({
             <span>停止批量</span>
           </button>
         ) : (
-          <button
-            type="button"
-            data-testid="toolbar-start-batch"
-            onClick={onStartBatch}
-            disabled={batchSummary.runnableCount === 0}
-            className="h-8 px-3 xl:px-3.5 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#93C5FD] disabled:cursor-not-allowed text-white text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>开始批量对齐</span>
-          </button>
+          <>
+            <button
+              type="button"
+              data-testid="toolbar-start-new-batch"
+              onClick={onStartNewBatch}
+              disabled={batchSummary.runnableNewCount === 0}
+              title="仅对齐尚未完成且含缅文的新任务行"
+              className="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] border border-[#BFDBFE] hover:bg-[#DBEAFE] disabled:opacity-45 disabled:cursor-not-allowed text-[#1D4ED8] text-[12px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <Play className="w-3 h-3 fill-current" />
+              <span>
+                对齐新任务
+                {batchSummary.runnableNewCount > 0
+                  ? ` (${batchSummary.runnableNewCount})`
+                  : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="toolbar-start-batch"
+              onClick={onStartBatch}
+              disabled={batchSummary.runnableCount === 0}
+              title={
+                batchSummary.selectedCount > 0
+                  ? '仅批量对齐当前勾选的行'
+                  : '批量对齐列表中全部包含缅文的行'
+              }
+              className="h-8 px-2.5 xl:px-3 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#93C5FD] disabled:cursor-not-allowed text-white text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>
+                {batchSummary.selectedCount > 0
+                  ? `对齐所选 (${batchSummary.runnableCount})`
+                  : '批量对齐全部'}
+              </span>
+            </button>
+          </>
         )}
 
         <button
@@ -200,7 +255,7 @@ export function TopToolbar({
           data-testid="toolbar-export-batch"
           onClick={onExportBatch}
           disabled={batchSummary.exportableCount === 0}
-          className="h-8 px-2.5 xl:px-3 rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] hover:bg-[#EEF1F5] disabled:opacity-50 disabled:cursor-not-allowed text-[#1C2026] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+          className="h-8 px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] hover:bg-[#EEF1F5] disabled:opacity-50 disabled:cursor-not-allowed text-[#1C2026] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-[#5E6877]" />
           <span>批量导出 SRT</span>

@@ -4,6 +4,7 @@ import {
   cleanAndSplitScript,
   countBurmeseSyllables,
   expandBurmeseNumbers,
+  hasBurmeseScript,
   isLikelyZawgyi,
   prepareDualTrackText,
   splitBurmeseLinesSyllableSafe,
@@ -325,5 +326,69 @@ describe('Real-world Burmese samples, canonical codas, atomic numbers, and punct
     expect(res3.lines[0]).not.toMatch(/^"/);
     expect(res3.lines[res3.lines.length - 1]).not.toMatch(/"$/);
     expect(res3.lines.some((l) => l.includes('၉၉ ရာခိုင်နှုန်း'))).toBe(true);
+  });
+
+  it('balances long sentences near the midpoint and keeps trailing parenthesized Bible citations attached', () => {
+    const screenshotSentence =
+      '🙏 သင်လည်း ဒီစကားကို သဘောတူတယ်ဆိုရင် “အာမင်” လို့ ရေးခဲ့ပါ။';
+    const balanced = splitBurmeseLinesSyllableSafe(screenshotSentence, {
+      maxSyllables: 14,
+      preferPunctuationBreaks: true,
+    });
+    expect(balanced).toEqual([
+      '🙏 သင်လည်း ဒီစကားကို သဘောတူတယ်ဆိုရင်',
+      '“အာမင်” လို့ ရေးခဲ့ပါ။',
+    ]);
+
+    const verseInline =
+      'သခင်ယေရှုက အလင်းဖြစ်ကြ၏။ (ရှင်ယောဟန် ၁၄:၁၄)';
+    const inlineSplit = splitBurmeseLinesSyllableSafe(verseInline, {
+      maxSyllables: 14,
+      preferPunctuationBreaks: true,
+    });
+    expect(inlineSplit).toEqual([verseInline]);
+
+    const verseWithLongerTail =
+      'သင်တို့သည် ငါ၏နာမကိုအမှီပြု၍ တစုံတခုသောဆုကိုတောင်းလျှင်၊ တောင်းသည်အတိုင်းငါပြုမည်။ (ရှင်ယောဟန် ၁၄:၁၄)';
+    const wrappedVerse = splitBurmeseLinesSyllableSafe(verseWithLongerTail, {
+      maxSyllables: 14,
+      preferPunctuationBreaks: true,
+    });
+    expect(wrappedVerse[wrappedVerse.length - 1]).toContain('(ရှင်ယောဟန် ၁၄:၁၄)');
+    expect(wrappedVerse.length).toBeLessThanOrEqual(2);
+
+    const verseNextLineFullWidth =
+      'သခင်ယေရှုက အလင်းဖြစ်ကြ၏။\n（မဿဲ ၅:၁၆）';
+    const nextLineAttached = splitBurmeseLinesSyllableSafe(
+      verseNextLineFullWidth,
+      {
+        maxSyllables: 14,
+        preferPunctuationBreaks: true,
+      },
+    );
+    expect(nextLineAttached).toEqual([
+      'သခင်ယေရှုက အလင်းဖြစ်ကြ၏။ （မဿဲ ၅:၁၆）',
+    ]);
+
+    const dualIgnored = prepareDualTrackText(
+      'တောင်းသည်အတိုင်းငါပြုမည်။ (ရှင်ယောဟန် ၁၄:၁၄)',
+    );
+    expect(dualIgnored.displayText).toContain('(ရှင်ယောဟန် ၁၄:၁၄)');
+    expect(dualIgnored.alignText).not.toContain('ရှင်ယောဟန်');
+
+    const dualKept = prepareDualTrackText(
+      'တောင်းသည်အတိုင်းငါပြုမည်။ (ရှင်ယောဟန် ၁၄:၁၄)',
+      [],
+      { ignoreParenthesizedNotes: false },
+    );
+    expect(dualKept.alignText).toContain('ရှင်ယောဟန်');
+
+    const dualOnlyParens = prepareDualTrackText('(ရှင်ယောဟန် ၁၄:၁၄)');
+    expect(dualOnlyParens.alignText).toContain('ရှင်ယောဟန်');
+
+    expect(hasBurmeseScript('မင်္ဂလာပါ')).toBe(true);
+    expect(hasBurmeseScript('', ['Hello', '၁၂၃'])).toBe(true);
+    expect(hasBurmeseScript('English only 123\n2026')).toBe(false);
+    expect(hasBurmeseScript('   \n\t  ')).toBe(false);
   });
 });

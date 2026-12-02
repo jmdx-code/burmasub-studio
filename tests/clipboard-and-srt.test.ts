@@ -12,7 +12,7 @@ import {
   naturalCompare,
   sortByNaturalFilename,
 } from '../src/shared/natural-sort.js';
-import { formatSrtTime, parseSrt, parseSrtTime, serializeSrt } from '../src/shared/srt.js';
+import { formatSrtTime, parseSrt, parseSrtTime, serializeSrt, wrapSrtCueText } from '../src/shared/srt.js';
 import type { SubtitleCue } from '../src/shared/types.js';
 
 describe('Google Sheets clipboard parser', () => {
@@ -119,6 +119,52 @@ describe('SRT parser & serializer', () => {
     const withoutBom = serializeSrt(parsed, { utf8Bom: false });
     expect(withoutBom.startsWith('1\n00:00:01,000 --> 00:00:03,250\n')).toBe(true);
     expect(serializeSrt([], { utf8Bom: true })).toBe('\uFEFF');
+  });
+
+  it('auto-wraps long SRT cues into 2-3 balanced display lines without breaking conjuncts or citations', () => {
+    const shortWrapped = wrapSrtCueText('မင်္ဂလာပါ။', 8);
+    expect(shortWrapped).toBe('မင်္ဂလာပါ။');
+
+    const twoLineCue = wrapSrtCueText(
+      '🙏 သင်လည်း ဒီစကားကို သဘောတူတယ်ဆိုရင် “အာမင်” လို့ ရေးခဲ့ပါ။',
+      10,
+    );
+    const twoLines = twoLineCue.split('\n');
+    expect(twoLines.length).toBeGreaterThanOrEqual(2);
+    expect(twoLines.length).toBeLessThanOrEqual(3);
+    for (const l of twoLines) {
+      expect(l).not.toMatch(/^[\u102B-\u103E\u1037\u103A]/);
+    }
+
+    const withCitation = wrapSrtCueText(
+      'တောင်းသည်အတိုင်းငါပြုမည်။ (ရှင်ယောဟန် ၁၄:၁၄)',
+      8,
+    );
+    expect(withCitation).toContain('(ရှင်ယောဟန် ၁၄:၁၄)');
+
+    const srtWrapped = serializeSrt(
+      [
+        {
+          index: 1,
+          startMs: 0,
+          endMs: 2400,
+          text: '🙏 သင်လည်း ဒီစကားကို သဘောတူတယ်ဆိုရင်',
+        },
+        {
+          index: 2,
+          startMs: 2500,
+          endMs: 5600,
+          text: 'သခင်ယေရှုခရစ်တော်သည် မကြာမီ ပြန်လည်ကြွလာတော်မူပြီး',
+        },
+      ],
+      { utf8Bom: false, autoWrapLines: true, maxLineSyllables: 8 },
+    );
+    const parsedBack = parseSrt(srtWrapped);
+    expect(parsedBack).toHaveLength(2);
+    const cue1Lines = parsedBack[0]!.text.split('\n');
+    expect(cue1Lines.length).toBe(2);
+    const cue2Lines = parsedBack[1]!.text.split('\n');
+    expect(cue2Lines.length).toBe(3);
   });
 });
 

@@ -264,15 +264,40 @@ async function run() {
 
     const startTimeAfterNudge = await page.getByTestId('cue-row-9').locator('td').nth(1).innerText();
     const startMsAfterNudge = parseSrtTimeToMs(startTimeAfterNudge);
-    const expectedClampedStart = Math.max(prevEndMs + 25, startMsBefore - 50);
+    const expectedClampedStart = Math.max(prevEndMs + 5, startMsBefore - 50);
     console.log(
       `Cue #10 -50ms nudge: before=${startMsBefore}ms, prevEnd=${prevEndMs}ms, after=${startMsAfterNudge}ms, expected=${expectedClampedStart}ms`,
     );
     assert.equal(
       startMsAfterNudge,
       expectedClampedStart,
-      `Expected -50ms nudge clamped by minGapMs=25 (${startMsBefore} -> ${expectedClampedStart}), got ${startMsAfterNudge}`,
+      `Expected -50ms nudge clamped by minGapMs=5 (${startMsBefore} -> ${expectedClampedStart}), got ${startMsAfterNudge}`,
     );
+
+    // Verify Shift+Wheel horizontal panning moves across the timeline without snapping back
+    const timelineScrollSlider = page.getByTestId('batch-row-0').getByRole('slider', {
+      name: '时间轴滚动条',
+    });
+    const scrollBefore = Number(await timelineScrollSlider.inputValue());
+    const canvasBox = await page.getByTestId('waveform-canvas-0').boundingBox();
+    assert.ok(canvasBox, 'Waveform canvas boundingBox missing');
+    await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(80);
+    await page.mouse.wheel(0, 600);
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(260);
+    const scrollAfterPan = Number(await timelineScrollSlider.inputValue());
+    console.log(`Shift+Wheel horizontal pan: before=${scrollBefore}ms, after=${scrollAfterPan}ms`);
+    assert.ok(
+      scrollAfterPan > scrollBefore + 500,
+      `Expected Shift+Wheel to pan timeline far right without snapping back (${scrollBefore} -> ${scrollAfterPan})`,
+    );
+
+    // Verify batch delete & new-task toolbar controls exist cleanly
+    await page.getByTestId('toolbar-delete-selected').waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByTestId('toolbar-start-new-batch').waitFor({ state: 'visible', timeout: 3000 });
 
     const lockedBadgeVisible = await page
       .getByTestId('batch-row-0')

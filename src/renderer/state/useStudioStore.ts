@@ -8,6 +8,7 @@ import {
   type SubtitleCue,
   type WaveformPeaksPayload,
 } from '../../shared/types';
+import { hasBurmeseScript } from '../../shared/burmese-text';
 import {
   parseGoogleSheetsClipboard,
   type ClipboardInput,
@@ -75,7 +76,7 @@ function deriveRowStatus(row: BatchRow): BatchRow['status'] {
   if (row.error) {
     return 'error';
   }
-  if (row.audioPath && row.scriptLines.length > 0) {
+  if (row.audioPath && hasBurmeseScript(row.rawScript, row.scriptLines)) {
     return 'ready';
   }
   return 'idle';
@@ -151,6 +152,8 @@ export function useStudioStore() {
   // Refs for latest state inside rAF & IPC callbacks
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  const selectedRowIdsRef = useRef(selectedRowIds);
+  selectedRowIdsRef.current = selectedRowIds;
   const activeRowIdRef = useRef(activeRowId);
   activeRowIdRef.current = activeRowId;
   const selectedCueIdRef = useRef(selectedCueId);
@@ -832,10 +835,46 @@ export function useStudioStore() {
       return next;
     });
     if (activeRowIdRef.current === rowId) {
+      if (loadedAudioRowIdRef.current === rowId) {
+        audioRef.current?.pause();
+        setIsPlaying(false);
+      }
       setActiveRowId(null);
       setSelectedCueId(null);
     }
   }, []);
+
+  const removeSelectedRows = useCallback(() => {
+    const selected = selectedRowIdsRef.current;
+    if (selected.size === 0) return;
+
+    if (
+      loadedAudioRowIdRef.current &&
+      selected.has(loadedAudioRowIdRef.current)
+    ) {
+      audioRef.current?.pause();
+      setIsPlaying(false);
+      loadedAudioRowIdRef.current = null;
+    }
+
+    const remaining = rowsRef.current
+      .filter((r) => !selected.has(r.id))
+      .map((r, i) => ({ ...r, order: i }));
+    const removedCount = rowsRef.current.length - remaining.length;
+
+    setRows(remaining);
+    setSelectedRowIds(new Set());
+
+    if (activeRowIdRef.current && selected.has(activeRowIdRef.current)) {
+      const nextActive = remaining[0] ?? null;
+      setActiveRowId(nextActive ? nextActive.id : null);
+      setSelectedCueId(nextActive?.cues[0]?.id ?? null);
+    }
+
+    if (removedCount > 0) {
+      showNotice('info', `已批量删除 ${removedCount} 行素材`);
+    }
+  }, [showNotice]);
 
   const toggleRowSelect = useCallback((rowId: string) => {
     setSelectedRowIds((prev) => {
@@ -1118,8 +1157,12 @@ export function useStudioStore() {
     async (rowId: string) => {
       const row = rowsRef.current.find((r) => r.id === rowId);
       if (!row) return;
-      if (!row.audioPath || row.scriptLines.length === 0) {
-        showNotice('warn', '该行需同时包含音视频文件与原文案');
+      if (!row.audioPath) {
+        showNotice('warn', '该行尚未关联音视频文件');
+        return;
+      }
+      if (!hasBurmeseScript(row.rawScript, row.scriptLines)) {
+        showNotice('warn', '该行尚未输入缅文文案，已自动跳过');
         return;
       }
 
@@ -1181,45 +1224,62 @@ export function useStudioStore() {
     [settings, showNotice],
   );
 
-  const startBatchAlignment = useCallback(async () => {
-    const bridge = getBridge();
-    if (!bridge) {
-      showNotice('warn', '批量对齐引擎需在 Electron 桌面端运行');
-      return;
-    }
+  const startBatchAlignment = useCallback(
+    async (mode: 'auto' | 'new' = 'auto') => {
+      const bridge = getBridge();
+      if (!bridge) {
+        showNotice('warn', '批量对齐引擎需在 Electron 桌面端运行');
+        return;
+      }
 
-    const runnable = rowsRef.current.filter(
-      (r) =>
-        r.audioPath !== null &&
-        r.scriptLines.length > 0 &&
-        !(settings.alignment.skipLockedRows && r.locked),
-    );
-    if (runnable.length === 0) {
-      showNotice('warn', '没有可对齐的素材（请确保已导入音视频和文案且未全部锁定）');
-      return;
-    }
+      const selected = selectedRowIdsRef.current;
+      const candidateRows =
+        mode === 'new'
+          ? rowsRef.current.filter((r) => r.status !== 'done')
+          : selected.size > 0
+            ? rowsRef.current.filter((r) => selected.has(r.id))
+            : rowsRef.current;
 
-    setBatchRunning(true);
-    try {
-      const result = await bridge.runBatch({
-        rows: rowsRef.current,
-        settings: settings.alignment,
-        pronunciationDict: settings.pronunciationDict,
-        exportSettings: settings.export,
-      });
-      showNotice(
-        result.failed > 0 ? 'warn' : 'success',
-        `批量处理结束：完成 ${result.completed}，跳过 ${result.skipped}，失败 ${result.failed}`,
+      const runnable = candidateRows.filter(
+        (r) =>
+          r.audioPath !== null &&
+          hasBurmeseScript(r.rawScript, r.scriptLines) &&
+          !(settings.alignment.skipLockedRows && r.locked),
       );
-    } catch (err) {
-      showNotice(
-        'error',
-        `批量对齐异常: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setBatchRunning(false);
-    }
-  }, [settings, showNotice]);
+      if (runnable.length === 0) {
+        const emptyMsg =
+          mode === 'new'
+            ? '没有未完成且含缅文的新任务行（空文案或无缅文的行已自动跳过）'
+            : selected.size > 0
+              ? '所选行中没有可对齐的素材（需同时包含音视频和缅文文案）'
+              : '没有可对齐的素材（请确保已导入音视频并输入缅文文案）';
+        showNotice('warn', emptyMsg);
+        return;
+      }
+
+      setBatchRunning(true);
+      try {
+        const result = await bridge.runBatch({
+          rows: candidateRows,
+          settings: settings.alignment,
+          pronunciationDict: settings.pronunciationDict,
+          exportSettings: settings.export,
+        });
+        showNotice(
+          result.failed > 0 ? 'warn' : 'success',
+          `批量处理结束：完成 ${result.completed}，跳过 ${result.skipped}，失败 ${result.failed}`,
+        );
+      } catch (err) {
+        showNotice(
+          'error',
+          `批量对齐异常: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        setBatchRunning(false);
+      }
+    },
+    [settings, showNotice],
+  );
 
   const cancelBatchAlignment = useCallback(async () => {
     const bridge = getBridge();
@@ -1271,7 +1331,7 @@ export function useStudioStore() {
       const fileName = triggerBrowserSrtDownload(
         row.audioName,
         row.cues,
-        settings.export.utf8Bom,
+        settings.export,
       );
       showNotice('success', `已下载 ${fileName}`);
     },
@@ -1316,7 +1376,7 @@ export function useStudioStore() {
       triggerBrowserSrtDownload(
         row.audioName,
         row.cues,
-        settings.export.utf8Bom,
+        settings.export,
       );
     }
     showNotice('success', `已触发下载 ${exportable.length} 个 SRT 文件`);
@@ -1456,17 +1516,25 @@ export function useStudioStore() {
     let doneCount = 0;
     let qaWarningCount = 0;
     let exportableCount = 0;
-    let runnableCount = 0;
+    let runnableAllCount = 0;
+    let runnableSelectedCount = 0;
+    let runnableNewCount = 0;
 
     for (const row of rows) {
       if (row.status === 'done') doneCount++;
       if (row.cues.length > 0) exportableCount++;
-      if (
+      const canRun =
         row.audioPath !== null &&
-        row.scriptLines.length > 0 &&
-        !(settings.alignment.skipLockedRows && row.locked)
-      ) {
-        runnableCount++;
+        hasBurmeseScript(row.rawScript, row.scriptLines) &&
+        !(settings.alignment.skipLockedRows && row.locked);
+      if (canRun) {
+        runnableAllCount++;
+        if (selectedRowIds.has(row.id)) {
+          runnableSelectedCount++;
+        }
+        if (row.status !== 'done') {
+          runnableNewCount++;
+        }
       }
       for (const cue of row.cues) {
         if (cue.qa && cue.qa.severity !== 'ok') {
@@ -1475,14 +1543,17 @@ export function useStudioStore() {
       }
     }
 
+    const selectedCount = selectedRowIds.size;
     return {
       totalCount: rows.length,
       doneCount,
       qaWarningCount,
       exportableCount,
-      runnableCount,
+      selectedCount,
+      runnableCount: selectedCount > 0 ? runnableSelectedCount : runnableAllCount,
+      runnableNewCount,
     };
-  }, [rows, settings.alignment.skipLockedRows]);
+  }, [rows, selectedRowIds, settings.alignment.skipLockedRows]);
 
   return {
     rows,
@@ -1522,6 +1593,7 @@ export function useStudioStore() {
     sortRowsNatural,
     moveRow,
     removeRow,
+    removeSelectedRows,
     toggleRowSelect,
     toggleAllSelected,
     updateRowScript,

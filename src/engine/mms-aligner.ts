@@ -67,6 +67,7 @@ export interface AlignLinesOptions {
   lines: ReadonlyArray<string>;
   pronunciationDict?: ReadonlyArray<PronunciationEntry>;
   starFrequency?: 'segment' | 'line' | 'edges';
+  ignoreParenthesizedNotes?: boolean;
 }
 
 function createAbortError(message = 'MMS alignment aborted'): Error {
@@ -456,12 +457,15 @@ export function alignLines({
   lines,
   pronunciationDict = [],
   starFrequency = 'segment',
+  ignoreParenthesizedNotes = true,
 }: AlignLinesOptions): AlignLinesResult {
   const tStart = performance.now();
   const { emissions, numFrames, numClasses, strideMs } = emissionsResult;
 
   const preparedLines = lines.map((raw, lineIndex) => {
-    const dual = prepareDualTrackText(raw, pronunciationDict);
+    const dual = prepareDualTrackText(raw, pronunciationDict, {
+      ignoreParenthesizedNotes,
+    });
     const words =
       starFrequency === 'line'
         ? [dual.alignText]

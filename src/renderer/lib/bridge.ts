@@ -3,6 +3,7 @@ import {
   type AppSettings,
   type BatchProgressEvent,
   type BurmaSubBridge,
+  type ExportSettings,
   type ModelStatus,
 } from '../../shared/types';
 import { serializeSrt } from '../../shared/srt';
@@ -45,13 +46,33 @@ export function loadFallbackSettings(): AppSettings {
     const raw = localStorage.getItem(FALLBACK_SETTINGS_KEY);
     if (!raw) return DEFAULT_APP_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const rawVersion =
+      typeof parsed.settingsVersion === 'number' ? parsed.settingsVersion : 1;
+    let alignment = {
+      ...DEFAULT_APP_SETTINGS.alignment,
+      ...(parsed.alignment ?? {}),
+    };
+    if (
+      rawVersion < 2 &&
+      alignment.preset === 'smooth' &&
+      alignment.onsetBacktrackMs === 60 &&
+      alignment.minGapMs === 25 &&
+      alignment.tailHoldMs === 400 &&
+      alignment.bridgeGapMs === 450 &&
+      alignment.skipLockedRows === true
+    ) {
+      alignment = {
+        ...alignment,
+        onsetBacktrackMs: 150,
+        minGapMs: 5,
+        skipLockedRows: false,
+      };
+    }
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
-      alignment: {
-        ...DEFAULT_APP_SETTINGS.alignment,
-        ...(parsed.alignment ?? {}),
-      },
+      settingsVersion: 2,
+      alignment,
       export: {
         ...DEFAULT_APP_SETTINGS.export,
         ...(parsed.export ?? {}),
@@ -125,9 +146,13 @@ export function createDefaultModelStatus(): ModelStatus {
 export function triggerBrowserSrtDownload(
   audioName: string,
   cues: Parameters<typeof serializeSrt>[0],
-  utf8Bom: boolean,
+  exportSettings: ExportSettings,
 ): string {
-  const content = serializeSrt(cues, { utf8Bom });
+  const content = serializeSrt(cues, {
+    utf8Bom: exportSettings.utf8Bom,
+    autoWrapLines: exportSettings.autoWrapLines,
+    maxLineSyllables: exportSettings.maxLineSyllables,
+  });
   const baseName = audioName.replace(/\.[^.]+$/, '') || 'subtitles';
   const fileName = `${baseName}.srt`;
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });

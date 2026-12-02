@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { Pause, Play, Repeat, ZoomIn, ZoomOut } from 'lucide-react';
 import { clampCueMove, clampCueResize } from '../../shared/natural-sort';
@@ -116,32 +115,59 @@ export function WaveformLane({
 
   const clampedViewStartMs = Math.min(Math.max(0, viewStartMs), maxViewStartMs);
 
-  // Auto-scroll timeline when selected cue or active playhead moves out of view
+  const viewStartRef = useRef(clampedViewStartMs);
+  viewStartRef.current = clampedViewStartMs;
+  const visibleWindowRef = useRef(visibleWindowMs);
+  visibleWindowRef.current = visibleWindowMs;
+  const maxViewStartRef = useRef(maxViewStartMs);
+  maxViewStartRef.current = maxViewStartMs;
+  const lastFollowedCueIdRef = useRef<string | null>(null);
+  const lastPlayheadRef = useRef<number>(playheadMs);
+
+  // Follow newly selected cue ONLY when selection changes (never fight manual Shift+Wheel panning)
   useEffect(() => {
-    if (!isActiveRow) return;
-    if (dragRef.current.kind !== 'none') return;
-
-    const targetMs = isPlaying
-      ? playheadMs
-      : (row.cues.find((c) => c.id === selectedCueId)?.startMs ?? playheadMs);
-
-    if (targetMs < clampedViewStartMs) {
-      setViewStartMs(Math.max(0, targetMs - visibleWindowMs * 0.15));
-    } else if (targetMs > clampedViewStartMs + visibleWindowMs * 0.9) {
-      setViewStartMs(
-        Math.min(maxViewStartMs, targetMs - visibleWindowMs * 0.25),
-      );
+    if (!isActiveRow) {
+      lastFollowedCueIdRef.current = null;
+      return;
     }
-  }, [
-    isActiveRow,
-    isPlaying,
-    playheadMs,
-    selectedCueId,
-    row.cues,
-    clampedViewStartMs,
-    visibleWindowMs,
-    maxViewStartMs,
-  ]);
+    if (isPlaying || dragRef.current.kind !== 'none') return;
+    if (!selectedCueId || selectedCueId === lastFollowedCueIdRef.current) return;
+
+    lastFollowedCueIdRef.current = selectedCueId;
+    const cue = row.cues.find((c) => c.id === selectedCueId);
+    if (!cue) return;
+
+    const curStart = viewStartRef.current;
+    const visMs = visibleWindowRef.current;
+    const maxStart = maxViewStartRef.current;
+
+    if (cue.startMs < curStart) {
+      setViewStartMs(Math.max(0, cue.startMs - visMs * 0.15));
+    } else if (cue.startMs > curStart + visMs * 0.9) {
+      setViewStartMs(Math.min(maxStart, cue.startMs - visMs * 0.25));
+    }
+  }, [isActiveRow, selectedCueId, isPlaying, row.cues]);
+
+  // Auto-page timeline during playback or seek without fighting manual horizontal scroll
+  useEffect(() => {
+    const prevPlayhead = lastPlayheadRef.current;
+    lastPlayheadRef.current = playheadMs;
+
+    if (!isActiveRow || dragRef.current.kind !== 'none') return;
+    if (!isPlaying) return;
+
+    const curStart = viewStartRef.current;
+    const visMs = visibleWindowRef.current;
+    const maxStart = maxViewStartRef.current;
+    const wasInView = prevPlayhead >= curStart && prevPlayhead <= curStart + visMs;
+    const jumped = Math.abs(playheadMs - prevPlayhead) > 350;
+
+    if (playheadMs < curStart && (jumped || !wasInView)) {
+      setViewStartMs(Math.max(0, playheadMs - visMs * 0.15));
+    } else if (playheadMs > curStart + visMs * 0.92 && (wasInView || jumped)) {
+      setViewStartMs(Math.min(maxStart, playheadMs - visMs * 0.2));
+    }
+  }, [isActiveRow, isPlaying, playheadMs]);
 
   // Observe canvas container size
   useEffect(() => {
@@ -589,24 +615,64 @@ export function WaveformLane({
     }
   };
 
-  const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
-    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      e.preventDefault();
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      const panMs = (delta / 300) * visibleWindowMs;
-      setViewStartMs((prev) =>
-        Math.min(maxViewStartMs, Math.max(0, prev + panMs)),
-      );
-      return;
-    }
+  const handleWheelNative = useCallback(
+    (e: globalThis.WheelEvent) => {
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault();
+        const rawDelta =
+          Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const panMs = (rawDelta / Math.max(1, canvasSize.width)) * visibleWindowMs * 1.4;
+        setViewStartMs((prev) => {
+          const base = Math.min(maxViewStartRef.current, Math.max(0, prev));
+          return Math.min(maxViewStartRef.current, Math.max(0, base + panMs));
+        });
+        return;
+      }
 
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    setZoomPct((prev) => {
-      const next = Math.round(Math.min(400, Math.max(50, prev * factor)));
-      return next;
-    });
-  };
+      e.preventDefault();
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      const anchorRatio =
+        rect && rect.width > 0
+          ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+          : 0.5;
+      const anchorMs = clampedViewStartMs + anchorRatio * visibleWindowMs;
+
+      const factor = e.deltaY < 0 ? 1.18 : 0.85;
+      const nextZoom = Math.round(Math.min(400, Math.max(50, zoomPct * factor)));
+      const nextVisible = Math.min(
+        Math.max(2000, Math.round((BASE_VISIBLE_WINDOW_MS * 100) / nextZoom)),
+        Math.max(totalDurationMs, 2000),
+      );
+      const nextMaxStart = Math.max(0, totalDurationMs - nextVisible);
+      setZoomPct(nextZoom);
+      setViewStartMs(
+        Math.min(nextMaxStart, Math.max(0, anchorMs - anchorRatio * nextVisible)),
+      );
+    },
+    [
+      canvasSize.width,
+      clampedViewStartMs,
+      totalDurationMs,
+      visibleWindowMs,
+      zoomPct,
+    ],
+  );
+
+  const handleWheelRef = useRef(handleWheelNative);
+  handleWheelRef.current = handleWheelNative;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const listener = (e: globalThis.WheelEvent) => {
+      handleWheelRef.current(e);
+    };
+    canvas.addEventListener('wheel', listener, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', listener);
+    };
+  }, []);
 
   const stepZoom = (dir: 1 | -1) => {
     setZoomPct((prev) => {
@@ -636,7 +702,6 @@ export function WaveformLane({
           onMouseLeave={() => {
             if (dragRef.current.kind === 'none') setHoverCursor('default');
           }}
-          onWheel={handleWheel}
           style={{ cursor: hoverCursor }}
           className="w-full h-full block"
         />

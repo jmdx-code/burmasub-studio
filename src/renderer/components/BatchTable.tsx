@@ -60,6 +60,7 @@ interface BatchTableProps {
   onSortNatural: () => void;
   onMoveRow: (rowId: string, direction: 'up' | 'down') => void;
   onRemoveRow: (rowId: string) => void;
+  onRemoveSelectedRows: () => void;
   onToggleRowLock: (rowId: string) => void;
   onUpdateRowScript: (rowId: string, rawScript: string) => void;
   onPasteClipboard: (startIndex: number, input: ClipboardInput) => void;
@@ -99,6 +100,7 @@ export function BatchTable({
   onSortNatural,
   onMoveRow,
   onRemoveRow,
+  onRemoveSelectedRows,
   onToggleRowLock,
   onUpdateRowScript,
   onPasteClipboard,
@@ -267,6 +269,18 @@ export function BatchTable({
             <span className="text-[#1C2026] truncate">
               音视频队列 ({rows.length})
             </span>
+            {selectedRowIds.size > 0 && (
+              <button
+                type="button"
+                data-testid="table-delete-selected"
+                onClick={onRemoveSelectedRows}
+                title={`批量删除所选 ${selectedRowIds.size} 行`}
+                className="h-5 px-1.5 rounded bg-[#FEE2E2] hover:bg-[#FECACA] text-[#DC2626] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>删 {selectedRowIds.size}</span>
+              </button>
+            )}
           </div>
           <button
             type="button"

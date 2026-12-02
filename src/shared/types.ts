@@ -70,22 +70,24 @@ export type AlignmentPreset = z.infer<typeof AlignmentPresetSchema>;
 
 export const AlignmentSettingsSchema = z.object({
   preset: AlignmentPresetSchema.default('smooth'),
-  onsetBacktrackMs: z.number().int().min(0).max(500).default(60),
+  onsetBacktrackMs: z.number().int().min(0).max(500).default(150),
   tailHoldMs: z.number().int().min(0).max(2000).default(400),
-  minGapMs: z.number().int().min(0).max(500).default(25),
+  minGapMs: z.number().int().min(0).max(500).default(5),
   bridgeGapMs: z.number().int().min(0).max(3000).default(450),
-  skipLockedRows: z.boolean().default(true),
+  skipLockedRows: z.boolean().default(false),
+  ignoreParenthesizedNotes: z.boolean().default(true),
   reservedCpuCores: z.number().int().min(0).max(16).default(2),
 });
 export type AlignmentSettings = z.infer<typeof AlignmentSettingsSchema>;
 
 export const DEFAULT_ALIGNMENT_SETTINGS: AlignmentSettings = {
   preset: 'smooth',
-  onsetBacktrackMs: 60,
+  onsetBacktrackMs: 150,
   tailHoldMs: 400,
-  minGapMs: 25,
+  minGapMs: 5,
   bridgeGapMs: 450,
-  skipLockedRows: true,
+  skipLockedRows: false,
+  ignoreParenthesizedNotes: true,
   reservedCpuCores: 2,
 };
 
@@ -95,9 +97,10 @@ export const ALIGNMENT_PRESETS: Record<'smooth' | 'tight', AlignmentSettings> = 
     preset: 'tight',
     onsetBacktrackMs: 30,
     tailHoldMs: 160,
-    minGapMs: 25,
+    minGapMs: 5,
     bridgeGapMs: 220,
-    skipLockedRows: true,
+    skipLockedRows: false,
+    ignoreParenthesizedNotes: true,
     reservedCpuCores: 2,
   },
 };
@@ -117,6 +120,8 @@ export const ExportSettingsSchema = z.object({
   utf8Bom: z.boolean().default(true),
   outputMode: z.enum(['alongside', 'folder']).default('alongside'),
   outputDir: z.string().default(''),
+  autoWrapLines: z.boolean().default(true),
+  maxLineSyllables: z.number().int().min(4).max(20).default(8),
 });
 export type ExportSettings = z.infer<typeof ExportSettingsSchema>;
 
@@ -124,6 +129,8 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   utf8Bom: true,
   outputMode: 'alongside',
   outputDir: '',
+  autoWrapLines: true,
+  maxLineSyllables: 8,
 };
 
 export const CleanerOptionsSchema = z.object({
@@ -146,6 +153,7 @@ export const DEFAULT_CLEANER_OPTIONS: CleanerOptions = {
 };
 
 export const AppSettingsSchema = z.object({
+  settingsVersion: z.number().int().default(2),
   alignment: AlignmentSettingsSchema.default(DEFAULT_ALIGNMENT_SETTINGS),
   export: ExportSettingsSchema.default(DEFAULT_EXPORT_SETTINGS),
   cleaner: CleanerOptionsSchema.default(DEFAULT_CLEANER_OPTIONS),
@@ -156,6 +164,7 @@ export const AppSettingsSchema = z.object({
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  settingsVersion: 2,
   alignment: DEFAULT_ALIGNMENT_SETTINGS,
   export: DEFAULT_EXPORT_SETTINGS,
   cleaner: DEFAULT_CLEANER_OPTIONS,

@@ -104,6 +104,34 @@ export interface DualTrackText {
 export interface SplitSyllableOptions {
   maxSyllables: number;
   preferPunctuationBreaks: boolean;
+  /** Extra syllables allowed on the last line to keep a trailing parenthesized citation attached (default 6). */
+  trailingParenTolerance?: number;
+}
+
+export interface PrepareDualTrackOptions {
+  ignoreParenthesizedNotes?: boolean;
+}
+
+const BURMESE_CHAR_RE = /[\u1000-\u109F\uAA60-\uAA7F]/;
+
+/**
+ * Return true iff the script (or any prepared subtitle line) contains Myanmar Unicode characters.
+ */
+export function hasBurmeseScript(
+  rawScript: string,
+  scriptLines?: ReadonlyArray<string>,
+): boolean {
+  if (BURMESE_CHAR_RE.test(String(rawScript ?? ''))) {
+    return true;
+  }
+  if (scriptLines) {
+    for (const line of scriptLines) {
+      if (BURMESE_CHAR_RE.test(line)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export interface CleanedScriptResult {
@@ -330,6 +358,7 @@ export function applyPronunciationDict(
 export function prepareDualTrackText(
   rawLine: string,
   dict: ReadonlyArray<PronunciationEntry> = [],
+  options: PrepareDualTrackOptions = {},
 ): DualTrackText {
   const displayText = String(rawLine ?? '').trim();
   let alignText = displayText.normalize('NFKC');
@@ -339,6 +368,16 @@ export function prepareDualTrackText(
   }
   // Strip emojis, pictographs, variation selectors, zero-width joiners
   alignText = alignText.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ');
+  // Optionally ignore parenthesized Bible citations / non-spoken stage notes on Alignment Track only
+  if (options.ignoreParenthesizedNotes !== false) {
+    const withoutParens = alignText.replace(
+      /[(\uFF08][^()\uFF08\uFF09]{1,80}[)\uFF09]/g,
+      ' ',
+    );
+    if (/[a-zA-Z0-9\u1000-\u109F]/.test(withoutParens)) {
+      alignText = withoutParens;
+    }
+  }
   // Apply custom pronunciation replacements before number expansion so entries like 5G/iPhone16 win
   if (dict.length > 0) {
     alignText = applyPronunciationDict(alignText, dict);
@@ -475,6 +514,7 @@ interface SyllableUnit {
   isSentenceBreak: boolean;
   isClauseBreak: boolean;
   isPureNumber?: boolean;
+  isParenthesizedNote?: boolean;
 }
 
 function isMyanmarDigitChar(ch: string): boolean {
@@ -588,6 +628,29 @@ function segmentSyllableUnits(text: string): SyllableUnit[] {
       });
       i = j;
       continue;
+    }
+
+    // Atomic parenthesized Bible citation / short note (e.g. (ရှင်ယောဟန် ၁၄:၁၄), （မဿဲ ၅:၁၆）)
+    if (ch === '(' || ch === '\uFF08') {
+      const closeCh = ch === '(' ? ')' : '\uFF09';
+      const closeIdx = text.indexOf(closeCh, i + 1);
+      if (closeIdx > i + 1 && closeIdx - i <= 80) {
+        const inner = text.slice(i + 1, closeIdx);
+        const hasNestedOpen = inner.includes('(') || inner.includes('\uFF08');
+        const innerSyls = countBurmeseSyllables(inner);
+        if (!hasNestedOpen && innerSyls >= 1 && innerSyls <= 12) {
+          pushAtomicUnit({
+            text: text.slice(i, closeIdx + 1),
+            syllables: Math.max(1, innerSyls),
+            isWhitespace: false,
+            isSentenceBreak: false,
+            isClauseBreak: false,
+            isParenthesizedNote: true,
+          });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
     }
 
     // Opening quotes/brackets attach to the FOLLOWING word/syllable so they never strand at end of line
@@ -784,19 +847,6 @@ function sumChunkSyllables(
   return total;
 }
 
-function findPrevSpaceBreak(
-  chunk: ReadonlyArray<SyllableUnit>,
-  startIdx: number,
-  beforeIdx: number,
-): number {
-  for (let k = beforeIdx - 1; k >= startIdx + 1; k--) {
-    if (chunk[k]?.isWhitespace && !chunk[k - 1]?.isWhitespace) {
-      return k - 1;
-    }
-  }
-  return -1;
-}
-
 function isPureNumberBeforeClassifier(
   chunk: ReadonlyArray<SyllableUnit>,
   cutIdx: number,
@@ -818,6 +868,176 @@ function isPureNumberBeforeClassifier(
   return BURMESE_NUMBER_UNIT_PREFIX_RE.test(lookaheadWord);
 }
 
+const STANDALONE_PAREN_LINE_RE =
+  /^[(\uFF08][^()\uFF08\uFF09]{1,80}[)\uFF09]$/;
+
+function isValidLineEndUnit(unit: SyllableUnit | undefined): boolean {
+  if (!unit) return false;
+  if (unit.isWhitespace) return false;
+  if (
+    unit.syllables === 0 &&
+    !unit.isClauseBreak &&
+    !unit.isSentenceBreak
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Dynamic-programming balanced line splitter:
+ * splits a unit chunk across minimum lines while balancing syllable counts around
+ * the midpoint (minimizing deviation from targetSyls) and preferring punctuation/space breaks.
+ */
+function splitUnitsBalanced(
+  rawUnits: ReadonlyArray<SyllableUnit>,
+  maxFirstLinesSyls: number,
+  preferPunct: boolean,
+  maxLastLineSyls: number,
+): string[] {
+  let startTrim = 0;
+  let endTrim = rawUnits.length - 1;
+  while (startTrim <= endTrim && rawUnits[startTrim]?.isWhitespace) {
+    startTrim++;
+  }
+  while (endTrim >= startTrim && rawUnits[endTrim]?.isWhitespace) {
+    endTrim--;
+  }
+  if (startTrim > endTrim) return [];
+
+  const units = rawUnits.slice(startTrim, endTrim + 1);
+  const n = units.length;
+
+  const prefSyl = new Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i++) {
+    prefSyl[i + 1] = (prefSyl[i] ?? 0) + (units[i]?.syllables ?? 0);
+  }
+  const totalSyls = prefSyl[n] ?? 0;
+
+  if (totalSyls <= maxFirstLinesSyls) {
+    const single = units
+      .map((u) => u.text)
+      .join('')
+      .trim();
+    return single ? [single] : [];
+  }
+
+  const numLines = Math.max(2, Math.ceil(totalSyls / maxFirstLinesSyls));
+  const targetSyls = totalSyls / numLines;
+
+  // Next non-whitespace index at or after k
+  const nextNonWs = new Array<number>(n + 1).fill(n);
+  for (let k = n - 1; k >= 0; k--) {
+    nextNonWs[k] = units[k]?.isWhitespace ? (nextNonWs[k + 1] ?? n) : k;
+  }
+
+  const dpCost = new Array<number>(n + 1).fill(Number.POSITIVE_INFINITY);
+  const dpNextStart = new Array<number>(n + 1).fill(-1);
+  const dpEndInclusive = new Array<number>(n + 1).fill(-1);
+  dpCost[n] = 0;
+
+  for (let i = n - 1; i >= 0; i--) {
+    if (units[i]?.isWhitespace) continue;
+
+    let bestCost = Number.POSITIVE_INFINITY;
+    let bestNext = -1;
+    let bestEnd = -1;
+
+    let fallbackNext = -1;
+    let fallbackEnd = -1;
+
+    for (let j = i; j < n; j++) {
+      const endUnit = units[j];
+      if (!isValidLineEndUnit(endUnit)) {
+        // Still allow reaching end of chunk if only non-punct 0-syl tail remained
+        if (j !== n - 1) continue;
+      }
+
+      const nextStart = j + 1 < n ? (nextNonWs[j + 1] ?? n) : n;
+      const isFinal = nextStart === n;
+      const syls = (prefSyl[j + 1] ?? 0) - (prefSyl[i] ?? 0);
+      const cap = isFinal ? maxLastLineSyls : maxFirstLinesSyls;
+
+      if (fallbackEnd === -1 && (syls > 0 || isFinal)) {
+        fallbackEnd = j;
+        fallbackNext = nextStart;
+      }
+
+      if (syls > cap) {
+        break;
+      }
+
+      const remCost = dpCost[nextStart] ?? Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(remCost)) continue;
+
+      let breakPen = 0;
+      if (!isFinal) {
+        const nextU = units[j + 1];
+        if (endUnit?.isClauseBreak || endUnit?.isSentenceBreak) {
+          breakPen = preferPunct ? 0 : 2;
+        } else if (nextU?.isWhitespace) {
+          breakPen = preferPunct ? 3.5 : 1;
+        } else {
+          breakPen = 30;
+        }
+        if (isPureNumberBeforeClassifier(units, j)) {
+          breakPen += 25;
+        }
+      }
+
+      const shortPen = syls <= 3 ? 25 : 0;
+      const diff = syls - targetSyls;
+      const balanceCost = 0.6 * diff * diff;
+      const earlierBias = !isFinal ? 0.03 * Math.max(0, targetSyls - syls) : 0;
+      const candidateCost =
+        200 + balanceCost + breakPen + shortPen + earlierBias + remCost;
+
+      if (candidateCost < bestCost) {
+        bestCost = candidateCost;
+        bestNext = nextStart;
+        bestEnd = j;
+      }
+    }
+
+    if (bestEnd === -1 && fallbackEnd !== -1) {
+      bestEnd = fallbackEnd;
+      bestNext = fallbackNext;
+      bestCost = 1000 + (dpCost[fallbackNext] ?? 0);
+    }
+
+    dpCost[i] = bestCost;
+    dpNextStart[i] = bestNext;
+    dpEndInclusive[i] = bestEnd;
+  }
+
+  const lines: string[] = [];
+  let cur = nextNonWs[0] ?? 0;
+  while (cur < n) {
+    const endIdx = dpEndInclusive[cur] ?? -1;
+    const nextIdx = dpNextStart[cur] ?? -1;
+    if (endIdx < cur || nextIdx <= cur) {
+      const rest = units
+        .slice(cur)
+        .map((u) => u.text)
+        .join('')
+        .trim();
+      if (rest) lines.push(rest);
+      break;
+    }
+    const lineText = units
+      .slice(cur, endIdx + 1)
+      .map((u) => u.text)
+      .join('')
+      .trim();
+    if (lineText) {
+      lines.push(lineText);
+    }
+    cur = nextIdx;
+  }
+
+  return lines;
+}
+
 /**
  * Split text into subtitle lines on ။ / ၊ / clause spaces / syllable boundaries
  * without ever breaking inside Myanmar conjuncts, medials, or dependent vowels/tones.
@@ -828,6 +1048,7 @@ export function splitBurmeseLinesSyllableSafe(
 ): string[] {
   const maxSyllables = Math.max(1, Math.floor(options.maxSyllables));
   const preferPunct = options.preferPunctuationBreaks;
+  const parenBonus = Math.max(0, Math.floor(options.trailingParenTolerance ?? 6));
   const paragraphs = String(text ?? '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
@@ -836,6 +1057,22 @@ export function splitBurmeseLinesSyllableSafe(
   for (const para of paragraphs) {
     const trimmedPara = para.trim();
     if (!trimmedPara) continue;
+
+    // Attach standalone parenthesized citation paragraph (e.g. (ရှင်ယောဟန် ၁၄:၁၄))
+    // directly to the end of the previous verse line within extra tolerance.
+    if (
+      parenBonus > 0 &&
+      outputLines.length > 0 &&
+      STANDALONE_PAREN_LINE_RE.test(trimmedPara)
+    ) {
+      const prevLine = outputLines[outputLines.length - 1] ?? '';
+      const combinedSyls =
+        countBurmeseSyllables(prevLine) + countBurmeseSyllables(trimmedPara);
+      if (combinedSyls <= maxSyllables + parenBonus) {
+        outputLines[outputLines.length - 1] = `${prevLine} ${trimmedPara}`;
+        continue;
+      }
+    }
 
     const allUnits = segmentSyllableUnits(trimmedPara);
     if (allUnits.length === 0) continue;
@@ -855,146 +1092,97 @@ export function splitBurmeseLinesSyllableSafe(
       if (current.length > 0) {
         sentenceChunks.push(current);
       }
+
+      // Keep trailing parenthesized citation attached to the sentence that just ended
+      if (parenBonus > 0) {
+        for (let k = sentenceChunks.length - 1; k >= 1; k--) {
+          const curChunk = sentenceChunks[k];
+          const prevChunk = sentenceChunks[k - 1];
+          if (!curChunk || !prevChunk) continue;
+          const nonWs = curChunk.filter((u) => !u.isWhitespace);
+          if (nonWs.length === 1 && nonWs[0]?.isParenthesizedNote) {
+            prevChunk.push(
+              {
+                text: ' ',
+                syllables: 0,
+                isWhitespace: true,
+                isSentenceBreak: false,
+                isClauseBreak: false,
+              },
+              ...nonWs,
+            );
+            sentenceChunks.splice(k, 1);
+          }
+        }
+      }
     } else {
       sentenceChunks.push(allUnits);
     }
 
-    // Step 2: Wrap each chunk at <= maxSyllables using clause punctuation / whitespace / syllable boundaries
+    // Step 2: Split each chunk symmetrically using DP balanced midpoint + trailing paren tolerance
     for (const chunk of sentenceChunks) {
-      let startIdx = 0;
-      while (startIdx < chunk.length) {
-        while (startIdx < chunk.length && chunk[startIdx]?.isWhitespace) {
-          startIdx++;
-        }
-        if (startIdx >= chunk.length) break;
+      let lastNonWsIdx = chunk.length - 1;
+      while (lastNonWsIdx >= 0 && chunk[lastNonWsIdx]?.isWhitespace) {
+        lastNonWsIdx--;
+      }
+      if (lastNonWsIdx < 0) continue;
 
-        let sylSum = 0;
-        let lastFitIdx = startIdx;
-        let lastClauseBreakIdx = -1;
-        let lastSpaceBreakIdx = -1;
-        let exceeded = false;
+      const lastUnit = chunk[lastNonWsIdx];
+      const hasTrailingParen =
+        parenBonus > 0 &&
+        Boolean(lastUnit?.isParenthesizedNote) &&
+        chunk.slice(0, lastNonWsIdx).some((u) => !u.isWhitespace && u.syllables > 0);
 
-        for (let idx = startIdx; idx < chunk.length; idx++) {
-          const u = chunk[idx];
-          if (!u) continue;
-          if (sylSum + u.syllables > maxSyllables && idx > startIdx) {
-            exceeded = true;
-            break;
-          }
-          sylSum += u.syllables;
-          lastFitIdx = idx;
-          if (u.isClauseBreak || u.isSentenceBreak) {
-            lastClauseBreakIdx = idx;
-          } else if (u.isWhitespace) {
-            lastSpaceBreakIdx = idx - 1;
-          }
-        }
+      if (!hasTrailingParen) {
+        const balanced = splitUnitsBalanced(
+          chunk,
+          maxSyllables,
+          preferPunct,
+          maxSyllables,
+        );
+        outputLines.push(...balanced);
+        continue;
+      }
 
-        let cutIdx = lastFitIdx;
-        if (exceeded) {
-          const minPreferredSyllables = Math.max(2, Math.floor(maxSyllables * 0.4));
-          if (preferPunct && lastClauseBreakIdx >= startIdx) {
-            const clauseSyls = sumChunkSyllables(
-              chunk,
-              startIdx,
-              lastClauseBreakIdx,
-            );
-            if (clauseSyls >= minPreferredSyllables) {
-              cutIdx = lastClauseBreakIdx;
-            } else if (lastSpaceBreakIdx >= startIdx) {
-              cutIdx = lastSpaceBreakIdx;
-            }
-          } else if (preferPunct && lastSpaceBreakIdx >= startIdx) {
-            const spaceSyls = sumChunkSyllables(
-              chunk,
-              startIdx,
-              lastSpaceBreakIdx,
-            );
-            if (spaceSyls >= minPreferredSyllables) {
-              cutIdx = lastSpaceBreakIdx;
-            }
-          }
-
-          // Keep pure numeric tokens together with following Burmese unit classifiers (e.g. ၁၀ ရာခိုင်နှုန်း, ၂၀၂၆ ခုနှစ်)
-          if (isPureNumberBeforeClassifier(chunk, cutIdx)) {
-            const prevSpace = findPrevSpaceBreak(chunk, startIdx, cutIdx);
-            if (
-              prevSpace >= startIdx &&
-              sumChunkSyllables(chunk, startIdx, prevSpace) >=
-                minPreferredSyllables
-            ) {
-              cutIdx = prevSpace;
-            }
-          }
-
-          // Balance short <=3-syllable orphan tails at the end of a chunk when an earlier break exists
-          const currentSyls = sumChunkSyllables(chunk, startIdx, cutIdx);
-          const remainingSyls = sumChunkSyllables(
-            chunk,
-            cutIdx + 1,
-            chunk.length - 1,
-          );
-          if (remainingSyls > 0 && remainingSyls <= 3 && currentSyls >= 6) {
-            let bestAltIdx = -1;
-            let bestDiff = Number.POSITIVE_INFINITY;
-            const minLeft = Math.max(4, minPreferredSyllables);
-            for (let altIdx = startIdx; altIdx < cutIdx; altIdx++) {
-              const u = chunk[altIdx];
-              const nextU = chunk[altIdx + 1];
-              const isBreakPoint =
-                Boolean(u?.isClauseBreak) ||
-                Boolean(u?.isSentenceBreak) ||
-                Boolean(nextU?.isWhitespace);
-              if (!isBreakPoint) continue;
-              if (isPureNumberBeforeClassifier(chunk, altIdx)) continue;
-
-              const leftSyls = sumChunkSyllables(chunk, startIdx, altIdx);
-              const rightSyls = sumChunkSyllables(
-                chunk,
-                altIdx + 1,
-                chunk.length - 1,
-              );
-              if (leftSyls < minLeft || rightSyls < 4 || rightSyls > maxSyllables) {
-                continue;
-              }
-              const diff = Math.abs(leftSyls - rightSyls);
-              if (diff < bestDiff) {
-                bestDiff = diff;
-                bestAltIdx = altIdx;
-              }
-            }
-            if (bestAltIdx >= startIdx) {
-              cutIdx = bestAltIdx;
-            }
-          }
-        }
-
-        // Never strand trailing whitespace or 0-syllable non-punctuation symbols (e.g. 👉) at line end
-        while (cutIdx > startIdx) {
-          const tailUnit = chunk[cutIdx];
-          if (
-            tailUnit &&
-            (tailUnit.isWhitespace ||
-              (tailUnit.syllables === 0 &&
-                !tailUnit.isClauseBreak &&
-                !tailUnit.isSentenceBreak))
-          ) {
-            cutIdx--;
-          } else {
-            break;
-          }
-        }
-
-        const lineText = chunk
-          .slice(startIdx, cutIdx + 1)
+      const maxWithParen = maxSyllables + parenBonus;
+      const totalChunkSyls = sumChunkSyllables(chunk, 0, lastNonWsIdx);
+      if (totalChunkSyls <= maxWithParen) {
+        const combined = chunk
+          .slice(0, lastNonWsIdx + 1)
           .map((u) => u.text)
           .join('')
           .trim();
-        if (lineText) {
-          outputLines.push(lineText);
-        }
-        startIdx = cutIdx + 1;
+        if (combined) outputLines.push(combined);
+        continue;
       }
+
+      // Split spoken prefix at normal maxSyllables first, then try attaching trailing citation onto its final line
+      const prefixLines = splitUnitsBalanced(
+        chunk.slice(0, lastNonWsIdx),
+        maxSyllables,
+        preferPunct,
+        maxSyllables,
+      );
+      const parenText = lastUnit?.text.trim() ?? '';
+      const parenSyls = lastUnit?.syllables ?? 0;
+
+      if (prefixLines.length > 0 && parenText) {
+        const lastPrefix = prefixLines[prefixLines.length - 1] ?? '';
+        if (countBurmeseSyllables(lastPrefix) + parenSyls <= maxWithParen) {
+          prefixLines[prefixLines.length - 1] = `${lastPrefix} ${parenText}`;
+          outputLines.push(...prefixLines);
+          continue;
+        }
+      }
+
+      // Otherwise let the DP solver balance the full chunk with maxLastLineSyls = maxSyllables + parenBonus
+      const balancedWithParen = splitUnitsBalanced(
+        chunk,
+        maxSyllables,
+        preferPunct,
+        maxWithParen,
+      );
+      outputLines.push(...balancedWithParen);
     }
   }
 

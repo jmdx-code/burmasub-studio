@@ -18,6 +18,7 @@ import {
   verifyModels,
 } from '../engine/model-manager.js';
 import type { SpeechIsland } from '../engine/silero-vad.js';
+import { hasBurmeseScript } from '../shared/burmese-text.js';
 import { sortByNaturalFilename } from '../shared/natural-sort.js';
 import { serializeSrt } from '../shared/srt.js';
 import {
@@ -215,11 +216,15 @@ function resolveSrtOutputPath(
 async function writeSrtFileAtomic(
   outputPath: string,
   cues: ReadonlyArray<SubtitleCue>,
-  utf8Bom: boolean,
+  exportSettings: ExportSettings,
 ): Promise<string> {
   const resolved = path.resolve(outputPath);
   await fsp.mkdir(path.dirname(resolved), { recursive: true });
-  const content = serializeSrt(cues, { utf8Bom });
+  const content = serializeSrt(cues, {
+    utf8Bom: exportSettings.utf8Bom,
+    autoWrapLines: exportSettings.autoWrapLines,
+    maxLineSyllables: exportSettings.maxLineSyllables,
+  });
   const tmpPath = `${resolved}.${process.pid}.tmp`;
   try {
     await fsp.writeFile(tmpPath, content, 'utf8');
@@ -805,7 +810,7 @@ export function registerIpcHandlers(deps: {
         outputPath = await writeSrtFileAtomic(
           targetPath,
           res.cues,
-          exportSettings.utf8Bom,
+          exportSettings,
         );
       }
     }
@@ -926,10 +931,10 @@ export function registerIpcHandlers(deps: {
       const eligible: BatchRow[] = [];
       for (const row of payload.rows) {
         const hasAudio = typeof row.audioPath === 'string' && row.audioPath.trim().length > 0;
-        const hasLines = row.scriptLines.some((l) => l.trim().length > 0);
+        const hasBurmese = hasBurmeseScript(row.rawScript, row.scriptLines);
         const lockedSkip = payload.settings.skipLockedRows && row.locked;
 
-        if (!hasAudio || !hasLines || lockedSkip) {
+        if (!hasAudio || !hasBurmese || lockedSkip) {
           skipped++;
           continue;
         }
@@ -1077,7 +1082,7 @@ export function registerIpcHandlers(deps: {
       const outputPath = await writeSrtFileAtomic(
         targetPath,
         payload.cues,
-        payload.exportSettings.utf8Bom,
+        payload.exportSettings,
       );
       return { outputPath };
     },
@@ -1116,7 +1121,7 @@ export function registerIpcHandlers(deps: {
         const outputPath = await writeSrtFileAtomic(
           finalPath,
           row.cues,
-          payload.exportSettings.utf8Bom,
+          payload.exportSettings,
         );
         exported.push({ rowId: row.id, outputPath });
       }

@@ -77,11 +77,16 @@ function resolveOnsetStartMs(
 
   let earliestActiveFrame = startFrame;
   let consecutiveSilent = 0;
+  let seenActive = false;
 
   for (let f = startFrame; f >= minFrame; f--) {
     if (isFrameActive(f, rmsLinear, speechProb20ms, energyThresh, 0.3)) {
       earliestActiveFrame = f;
       consecutiveSilent = 0;
+      seenActive = true;
+    } else if (seenActive) {
+      // Stop cleanly at the leading edge of this phrase; never bridge backward across a silent pause into prior speech
+      break;
     } else {
       consecutiveSilent++;
       if (consecutiveSilent > 1) {

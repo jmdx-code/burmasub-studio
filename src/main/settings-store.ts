@@ -92,6 +92,52 @@ function createInitialDefaultSettings(): AppSettings {
   });
 }
 
+function parseAndMigrateSettings(rawJson: unknown): {
+  settings: AppSettings;
+  migrated: boolean;
+} | null {
+  const rawObj =
+    rawJson !== null && typeof rawJson === 'object'
+      ? (rawJson as Record<string, unknown>)
+      : null;
+  const rawVersion =
+    rawObj && typeof rawObj.settingsVersion === 'number'
+      ? rawObj.settingsVersion
+      : 1;
+  const parsed = AppSettingsSchema.safeParse(rawJson);
+  if (!parsed.success) return null;
+
+  let settings = parsed.data;
+  let migrated = false;
+
+  if (rawVersion < 2) {
+    const a = settings.alignment;
+    const isUntouchedV1Smooth =
+      a.preset === 'smooth' &&
+      a.onsetBacktrackMs === 60 &&
+      a.minGapMs === 25 &&
+      a.tailHoldMs === 400 &&
+      a.bridgeGapMs === 450 &&
+      a.skipLockedRows === true;
+
+    settings = {
+      ...settings,
+      settingsVersion: 2,
+      alignment: isUntouchedV1Smooth
+        ? {
+            ...a,
+            onsetBacktrackMs: 150,
+            minGapMs: 5,
+            skipLockedRows: false,
+          }
+        : a,
+    };
+    migrated = true;
+  }
+
+  return { settings, migrated };
+}
+
 export class SettingsStore {
   private readonly settingsPath: string;
   private cached: AppSettings | null = null;
@@ -125,10 +171,13 @@ export class SettingsStore {
     try {
       const raw = await fsp.readFile(this.settingsPath, 'utf8');
       const parsedJson: unknown = JSON.parse(raw);
-      const parsed = AppSettingsSchema.safeParse(parsedJson);
-      if (parsed.success) {
-        this.cached = parsed.data;
-        return parsed.data;
+      const result = parseAndMigrateSettings(parsedJson);
+      if (result) {
+        this.cached = result.settings;
+        if (result.migrated) {
+          await this.writeAtomic(result.settings);
+        }
+        return result.settings;
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -179,10 +228,10 @@ export class SettingsStore {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const raw = fs.readFileSync(this.settingsPath, 'utf8');
-        const parsed = AppSettingsSchema.safeParse(JSON.parse(raw));
-        if (parsed.success) {
-          this.cached = parsed.data;
-          return parsed.data;
+        const result = parseAndMigrateSettings(JSON.parse(raw));
+        if (result) {
+          this.cached = result.settings;
+          return result.settings;
         }
       }
     } catch {
