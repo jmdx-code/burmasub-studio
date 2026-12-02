@@ -1,4 +1,4 @@
-# BurmaSub Studio
+# 批量对字幕-缅甸语版（BurmaSub Studio）
 
 纯本地缅甸语字幕精准强制对齐桌面工作台（**Silero VAD** + **Meta MMS-FA INT8 ONNX**），无需云端 AI 接口或 API Key，支持批量音视频处理、Google 表格文案一键粘贴、缅文智能分行、可视化双轨时间轴微调与 `.srt` 一键批量导出。
 
@@ -21,11 +21,11 @@
 
 前往本仓库的 [Releases 页面](https://github.com/jmdx-code/burmasub-studio/releases) 下载最新安装包：
 
-- **Windows (x64)**：`BurmaSub Studio Setup x.x.x.exe`（安装版）或 `BurmaSub Studio x.x.x.exe`（便携版）
-- **macOS (Apple Silicon `arm64`)**：`BurmaSub Studio-x.x.x-arm64.dmg`
+- **Windows (x64)**：`BurmaSub-Studio-Setup-x.x.x-x64.exe`（安装版）或 `BurmaSub-Studio-x.x.x-win-x64.zip`（免安装压缩包，解压后双击 `批量对字幕-缅甸语版.exe`）
+- **macOS (Apple Silicon `arm64`)**：`BurmaSub-Studio-x.x.x-mac-arm64.dmg`
   > 注意：由于未配置 Apple Developer 商业签名，macOS 首次打开若遇到“已损坏”或“无法验证开发者”提示，在终端执行以下命令解除隔离属性即可正常运行：
   > ```bash
-  > xattr -cr "/Applications/BurmaSub Studio.app"
+  > xattr -cr "/Applications/批量对字幕-缅甸语版.app"
   > ```
 
 ## 首次启动与模型下载

@@ -3,8 +3,16 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  shell,
+  utilityProcess,
+  type UtilityProcess,
+} from 'electron';
 import {
   computeWaveformPeaks,
   decodeAudio16kMono,
@@ -27,6 +35,7 @@ import {
   type AppSettings,
   type BatchProgressEvent,
   type BatchRow,
+  type ExecutionProvider,
   type ExportSettings,
   type ModelStatus,
   type PronunciationEntry,
@@ -188,26 +197,59 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+function sanitizeFileStem(raw: string, fallback: string): string {
+  // Always strip directory components, path separators, NUL bytes, and traversal dots.
+  const base = path.basename(raw.replace(/[\0<>:"|?*]/g, '_'));
+  const ext = path.extname(base);
+  const stem = (ext ? base.slice(0, -ext.length) : base)
+    .replace(/[\\/]/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  return stem.length > 0 && stem !== '.' && stem !== '..' ? stem : fallback;
+}
+
+function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 function resolveSrtOutputPath(
   audioPath: string | null,
   audioName: string,
   rowId: string,
   exportSettings: ExportSettings,
 ): string | null {
+  const safeRowId = rowId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'row';
   const rawName = audioPath ? path.basename(audioPath) : audioName;
-  const ext = path.extname(rawName);
-  const baseName = (ext ? rawName.slice(0, -ext.length) : rawName).trim() || `subtitle-${rowId}`;
+  const baseName = sanitizeFileStem(rawName, `subtitle-${safeRowId}`);
 
   if (exportSettings.outputMode === 'folder' && exportSettings.outputDir.trim().length > 0) {
-    return path.join(path.resolve(exportSettings.outputDir.trim()), `${baseName}.srt`);
+    const outDir = path.resolve(exportSettings.outputDir.trim());
+    const candidate = path.join(outDir, `${baseName}.srt`);
+    if (!isPathInsideDir(candidate, outDir)) {
+      throw new Error('Invalid SRT output path outside target directory');
+    }
+    return candidate;
   }
 
   if (audioPath && audioPath.trim().length > 0) {
-    return path.join(path.dirname(path.resolve(audioPath)), `${baseName}.srt`);
+    const audioDir = path.dirname(path.resolve(audioPath));
+    const candidate = path.join(audioDir, `${baseName}.srt`);
+    if (!isPathInsideDir(candidate, audioDir)) {
+      throw new Error('Invalid SRT output path outside audio directory');
+    }
+    return candidate;
   }
 
   if (exportSettings.outputDir.trim().length > 0) {
-    return path.join(path.resolve(exportSettings.outputDir.trim()), `${baseName}.srt`);
+    const outDir = path.resolve(exportSettings.outputDir.trim());
+    const candidate = path.join(outDir, `${baseName}.srt`);
+    if (!isPathInsideDir(candidate, outDir)) {
+      throw new Error('Invalid SRT output path outside target directory');
+    }
+    return candidate;
   }
 
   return null;
@@ -237,7 +279,7 @@ async function writeSrtFileAtomic(
 }
 
 class AlignmentWorkerClient {
-  private worker: Worker | null = null;
+  private worker: UtilityProcess | null = null;
   private readonly pending = new Map<string, PendingTask>();
   private activeAlignCount = 0;
 
@@ -245,13 +287,18 @@ class AlignmentWorkerClient {
     return this.activeAlignCount > 0;
   }
 
-  private ensureWorker(): Worker {
+  private ensureWorker(): UtilityProcess {
     if (this.worker) {
       return this.worker;
     }
 
     const workerPath = path.join(__dirname, 'alignment-worker.js');
-    const worker = new Worker(workerPath);
+    // Run ONNX Runtime (DirectML / CoreML / CPU) inside a dedicated Electron
+    // UtilityProcess so native GPU/ONNX DLL teardown never deadlocks or crashes
+    // the main browser process on exit.
+    const worker = utilityProcess.fork(workerPath, [], {
+      serviceName: 'BurmaSub Alignment Engine',
+    });
 
     worker.on('message', (msg: WorkerResponse) => {
       const entry = this.pending.get(msg.taskId);
@@ -274,19 +321,15 @@ class AlignmentWorkerClient {
       entry.resolve(msg);
     });
 
-    worker.on('error', (err) => {
-      const error = err instanceof Error ? err : new Error(String(err));
-      this.rejectAllPending(error);
-      this.worker = null;
-    });
-
     worker.on('exit', (code) => {
       if (code !== 0) {
         this.rejectAllPending(new Error(`Alignment worker exited with code ${code}`));
       } else {
         this.rejectAllPending(new Error('Alignment worker stopped'));
       }
-      this.worker = null;
+      if (this.worker === worker) {
+        this.worker = null;
+      }
     });
 
     this.worker = worker;
@@ -316,6 +359,8 @@ class AlignmentWorkerClient {
         vadIslands: SpeechIsland[];
         previewWavPath: string | null;
         elapsedMs: number;
+        executionProvider: ExecutionProvider;
+        fallbackReason: string | null;
       }
   > {
     const taskId = crypto.randomUUID();
@@ -346,6 +391,8 @@ class AlignmentWorkerClient {
         vadIslands: response.vadIslands,
         previewWavPath: response.previewWavPath,
         elapsedMs: response.elapsedMs,
+        executionProvider: response.executionProvider,
+        fallbackReason: response.fallbackReason,
       };
     } finally {
       this.activeAlignCount = Math.max(0, this.activeAlignCount - 1);
@@ -394,16 +441,29 @@ class AlignmentWorkerClient {
       // Ignore if worker already closed.
     }
 
-    await Promise.race([
-      new Promise<void>((resolve) => {
-        worker.once('exit', () => resolve());
-      }),
-      new Promise<void>((resolve) => {
-        setTimeout(() => {
-          void worker.terminate().finally(resolve);
-        }, 1200);
-      }),
-    ]);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let forceResolveTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (killTimer) clearTimeout(killTimer);
+        if (forceResolveTimer) clearTimeout(forceResolveTimer);
+        resolve();
+      };
+      killTimer = setTimeout(() => {
+        try {
+          worker.kill();
+        } catch {
+          // Ignore if already exited.
+        }
+        forceResolveTimer = setTimeout(finish, 300);
+        forceResolveTimer.unref?.();
+      }, 900);
+      killTimer.unref?.();
+      worker.once('exit', finish);
+    });
   }
 }
 
@@ -418,6 +478,17 @@ export function registerIpcHandlers(deps: {
   const cancelledBatches = new Set<string>();
   const activeBatches = new Set<string>();
   let activeDownloadPromise: Promise<ModelStatus> | null = null;
+  let lastExecutionProvider: ExecutionProvider | undefined;
+  let lastExecutionFallbackReason: string | null = null;
+
+  const attachProviderStatus = (status: ModelStatus): ModelStatus =>
+    lastExecutionProvider
+      ? {
+          ...status,
+          activeExecutionProvider: lastExecutionProvider,
+          executionFallbackReason: lastExecutionFallbackReason,
+        }
+      : status;
 
   const sendToRenderer = (channel: string, payload: unknown): void => {
     const win = getMainWindow();
@@ -434,9 +505,31 @@ export function registerIpcHandlers(deps: {
     return settingsStore.resolveModelsDir(settings);
   };
 
+  // Validate that every IPC call originates from the active main window's top-level frame.
+  const assertTrustedSender = (event: Electron.IpcMainInvokeEvent): void => {
+    const win = getMainWindow();
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      throw new Error('Untrusted IPC sender');
+    }
+    const senderFrame = event.senderFrame;
+    if (senderFrame && senderFrame !== win.webContents.mainFrame) {
+      throw new Error('IPC calls are only permitted from the main frame');
+    }
+  };
+
+  const handleTrusted = <TArgs extends unknown[], TResult>(
+    channel: string,
+    handler: (event: Electron.IpcMainInvokeEvent, ...args: TArgs) => Promise<TResult> | TResult,
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      assertTrustedSender(event);
+      return handler(event, ...(args as TArgs));
+    });
+  };
+
   // --- File & Folder Dialogs + Clipboard ---
 
-  ipcMain.handle(IPC_CHANNELS.selectAudioFiles, async (): Promise<string[]> => {
+  handleTrusted(IPC_CHANNELS.selectAudioFiles, async (): Promise<string[]> => {
     const win = getMainWindow();
     const dialogOpts: Electron.OpenDialogOptions = {
       title: '选择音视频文件',
@@ -476,7 +569,7 @@ export function registerIpcHandlers(deps: {
     return sorted;
   });
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.selectAudioFolder,
     async (): Promise<{ folderPath: string; files: string[] } | null> => {
       const win = getMainWindow();
@@ -498,7 +591,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.selectOutputFolder, async (): Promise<string | null> => {
+  handleTrusted(IPC_CHANNELS.selectOutputFolder, async (): Promise<string | null> => {
     const win = getMainWindow();
     const dialogOpts: Electron.OpenDialogOptions = {
       title: '选择 SRT 导出目录',
@@ -511,7 +604,7 @@ export function registerIpcHandlers(deps: {
     return res.filePaths[0] ?? null;
   });
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.inspectMediaPaths,
     async (
       _event,
@@ -561,7 +654,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.readClipboard,
     async (): Promise<{ html?: string; plain?: string }> => {
       let html: string | undefined;
@@ -605,17 +698,17 @@ export function registerIpcHandlers(deps: {
 
   // --- Model Management ---
 
-  ipcMain.handle(IPC_CHANNELS.getModelStatus, async (): Promise<ModelStatus> => {
+  handleTrusted(IPC_CHANNELS.getModelStatus, async (): Promise<ModelStatus> => {
     const modelsDir = await getActiveModelsDir();
-    return getModelStatus({ modelsDir });
+    return attachProviderStatus(await getModelStatus({ modelsDir }));
   });
 
-  ipcMain.handle(IPC_CHANNELS.verifyModels, async (): Promise<ModelStatus> => {
+  handleTrusted(IPC_CHANNELS.verifyModels, async (): Promise<ModelStatus> => {
     const modelsDir = await getActiveModelsDir();
-    return verifyModels({ modelsDir });
+    return attachProviderStatus(await verifyModels({ modelsDir }));
   });
 
-  ipcMain.handle(IPC_CHANNELS.importModels, async (): Promise<ModelStatus> => {
+  handleTrusted(IPC_CHANNELS.importModels, async (): Promise<ModelStatus> => {
     const modelsDir = await getActiveModelsDir();
     const win = getMainWindow();
     const dialogOpts: Electron.OpenDialogOptions = {
@@ -632,16 +725,20 @@ export function registerIpcHandlers(deps: {
     return importModelsFromDir(srcDir, { modelsDir });
   });
 
-  ipcMain.handle(IPC_CHANNELS.openModelsDir, async (): Promise<void> => {
+  handleTrusted(IPC_CHANNELS.openModelsDir, async (): Promise<void> => {
     const modelsDir = await getActiveModelsDir();
     await fsp.mkdir(modelsDir, { recursive: true });
+    const stat = await fsp.stat(modelsDir);
+    if (!stat.isDirectory()) {
+      throw new Error('Models path is not a directory');
+    }
     const errMsg = await shell.openPath(modelsDir);
     if (errMsg) {
       throw new Error(errMsg);
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.downloadModels, async (): Promise<ModelStatus> => {
+  handleTrusted(IPC_CHANNELS.downloadModels, async (): Promise<ModelStatus> => {
     if (activeDownloadPromise) {
       return activeDownloadPromise;
     }
@@ -662,25 +759,42 @@ export function registerIpcHandlers(deps: {
 
   // --- Settings ---
 
-  ipcMain.handle(IPC_CHANNELS.getSettings, async (): Promise<AppSettings> => {
+  handleTrusted(IPC_CHANNELS.getSettings, async (): Promise<AppSettings> => {
     return settingsStore.load();
   });
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.saveSettings,
     async (_event, patch: Partial<AppSettings>): Promise<AppSettings> => {
-      return settingsStore.save(patch ?? {});
+      const prev = await settingsStore.load();
+      const saved = await settingsStore.save(patch ?? {});
+      if (
+        patch?.alignment?.computeDevice !== undefined &&
+        patch.alignment.computeDevice !== prev.alignment.computeDevice
+      ) {
+        lastExecutionProvider = undefined;
+        lastExecutionFallbackReason = null;
+      }
+      return saved;
     },
   );
 
   // --- Waveform & Preview WAV ---
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.extractWaveformPeaks,
     async (
       _event,
       payload: { rowId: string; audioPath: string; peaksPerSecond?: number },
     ): Promise<WaveformPeaksPayload> => {
+      if (
+        !payload ||
+        typeof payload.audioPath !== 'string' ||
+        payload.audioPath.trim().length === 0 ||
+        !isMediaFile(payload.audioPath)
+      ) {
+        throw new Error('Unsupported or invalid media file path');
+      }
       const peaksPerSecond = payload.peaksPerSecond ?? 100;
       const decoded = await decodeAudio16kMono(payload.audioPath);
       const peaks = computeWaveformPeaks(decoded.samples, peaksPerSecond);
@@ -741,6 +855,8 @@ export function registerIpcHandlers(deps: {
     outputPath: string | null;
     durationMs: number;
     elapsedMs: number;
+    executionProvider?: ExecutionProvider;
+    fallbackReason?: string | null;
   }> => {
     const { batchId, row, settings, pronunciationDict, exportSettings, modelsDir } = params;
     if (!row.audioPath) {
@@ -789,6 +905,8 @@ export function registerIpcHandlers(deps: {
     if (res.previewWavPath) {
       audioServer.registerAudio(row.audioPath, res.previewWavPath);
     }
+    lastExecutionProvider = res.executionProvider;
+    lastExecutionFallbackReason = res.fallbackReason;
 
     let outputPath: string | null = row.outputPath ?? null;
     if (exportSettings) {
@@ -821,10 +939,12 @@ export function registerIpcHandlers(deps: {
       outputPath,
       durationMs: res.durationMs,
       elapsedMs: res.elapsedMs,
+      executionProvider: res.executionProvider,
+      fallbackReason: res.fallbackReason,
     };
   };
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.alignRow,
     async (
       _event,
@@ -876,6 +996,7 @@ export function registerIpcHandlers(deps: {
           outputPath: res.outputPath,
           durationMs: res.durationMs,
           elapsedMs: res.elapsedMs,
+          executionProvider: res.executionProvider,
         });
 
         return {
@@ -904,7 +1025,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.runBatch,
     async (
       _event,
@@ -999,6 +1120,7 @@ export function registerIpcHandlers(deps: {
               outputPath: res.outputPath,
               durationMs: res.durationMs,
               elapsedMs: res.elapsedMs,
+              executionProvider: res.executionProvider,
               message: `已完成 (${res.cues.length} 条字幕)`,
             });
           } catch (err) {
@@ -1024,7 +1146,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.cancelBatch,
     async (_event, batchId?: string): Promise<void> => {
       if (batchId) {
@@ -1041,7 +1163,7 @@ export function registerIpcHandlers(deps: {
 
   // --- SRT Export ---
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.exportSrt,
     async (
       _event,
@@ -1088,7 +1210,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.exportBatchSrt,
     async (
       _event,
@@ -1132,9 +1254,16 @@ export function registerIpcHandlers(deps: {
 
   // --- Audio Preview URL & Reveal ---
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.getAudioPlayUrl,
     async (_event, audioPath: string): Promise<string> => {
+      if (
+        typeof audioPath !== 'string' ||
+        audioPath.trim().length === 0 ||
+        !isMediaFile(audioPath)
+      ) {
+        throw new Error('Unsupported or invalid audio file path');
+      }
       const previewWavPath = getPreviewWavPath(previewCacheDir, audioPath);
       const hasPreview = fs.existsSync(previewWavPath);
       audioServer.registerAudio(audioPath, hasPreview ? previewWavPath : undefined);
@@ -1142,9 +1271,12 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.revealInFolder,
     async (_event, filePath: string): Promise<void> => {
+      if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+        throw new Error('Invalid file path');
+      }
       shell.showItemInFolder(path.resolve(filePath));
     },
   );

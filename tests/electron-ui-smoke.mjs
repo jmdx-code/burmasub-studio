@@ -12,27 +12,33 @@ const electronExecutablePath = require('electron');
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
-const workspaceRoot = path.resolve(projectRoot, '..');
+const workspaceRoot = process.env.BURMASUB_E2E_ROOT
+  ? path.resolve(process.env.BURMASUB_E2E_ROOT)
+  : path.resolve(projectRoot, '..');
 
 const PACKAGED_ONLY = process.argv.includes('--packaged-only');
 const PACKAGED_EXE_PATH = path.join(
   projectRoot,
   'release',
   'win-unpacked',
-  'BurmaSub Studio.exe',
+  '批量对字幕-缅甸语版.exe',
 );
 
+const SAMPLE_DIR = process.env.BURMASUB_SAMPLE_DIR
+  ? path.resolve(process.env.BURMASUB_SAMPLE_DIR)
+  : path.join(workspaceRoot, '2026年12月2日');
 const REAL_WAV_PATH = path.join(
-  workspaceRoot,
-  '2026年12月2日',
+  SAMPLE_DIR,
   'video-output-624BE016-B087-4CC2-B6B2-8F08ABAAEE68-1.wav',
 );
-const REAL_SRT_PATH = path.join(workspaceRoot, '2026年12月2日', '字幕.srt');
-const MODELS_DIR = path.join(workspaceRoot, 'Toolkit_Burmese_Subtitle', 'models');
+const REAL_SRT_PATH = path.join(SAMPLE_DIR, '字幕.srt');
+const MODELS_DIR = process.env.BURMASUB_MODELS_DIR
+  ? path.resolve(process.env.BURMASUB_MODELS_DIR)
+  : path.join(workspaceRoot, 'Toolkit_Burmese_Subtitle', 'models');
 
 const ARTIFACT_DIR =
   process.env.BURMASUB_SCREENSHOT_DIR ||
-  'C:\\Users\\jj\\.gemini\\antigravity\\brain\\c3b46d98-9f52-4d14-8bdb-0c57e8840a82';
+  path.join(os.tmpdir(), 'burmasub-studio-smoke-artifacts');
 
 function parseSrtTimeToMs(ts) {
   const m = /^(\d{2}):(\d{2}):(\d{2}),(\d{3})$/.exec(ts.trim());
@@ -132,9 +138,34 @@ async function run() {
     await page.waitForLoadState('domcontentloaded');
     await setWindowViewport(electronApp, page, 1440, 900);
 
+    const pkgRaw = await fs.readFile(path.join(projectRoot, 'package.json'), 'utf8');
+    const pkgJson = JSON.parse(pkgRaw);
+    const pkgVersion = pkgJson.version;
+    const pkgProductName = pkgJson.productName || '批量对字幕-缅甸语版';
+
     // b) Empty state checks & 01-empty.png
     const modelBadge = page.getByRole('button', { name: /本地模型就绪 · 离线/ });
     await modelBadge.waitFor({ state: 'visible', timeout: 15000 });
+    const versionBadge = page.getByTestId('app-version-badge');
+    await versionBadge.waitFor({ state: 'visible', timeout: 5000 });
+    const versionBadgeText = (await versionBadge.innerText()).trim();
+    assert.equal(
+      versionBadgeText,
+      `v${pkgVersion}`,
+      `Expected top toolbar version badge "v${pkgVersion}", got "${versionBadgeText}"`,
+    );
+    const pageTitle = await page.title();
+    assert.equal(
+      pageTitle,
+      `${pkgProductName} v${pkgVersion}`,
+      `Expected page title "${pkgProductName} v${pkgVersion}", got "${pageTitle}"`,
+    );
+    const resolvedUserData = await electronApp.evaluate(({ app }) => app.getPath('userData'));
+    assert.equal(
+      path.basename(resolvedUserData),
+      'BurmaSub Studio',
+      `Expected stable ASCII userData folder "BurmaSub Studio", got "${resolvedUserData}"`,
+    );
     const fullBodyText = await page.locator('body').innerText();
     assert.ok(!fullBodyText.includes('CUDA_0'), 'Must not contain CUDA_0');
     const asideCount = await page.locator('aside').count();
@@ -250,9 +281,57 @@ async function run() {
     });
     assert.ok(canvasOk, 'Waveform canvas must be rendered with visible pixels');
 
+    // Verify clicking cue rows or waveform cue blocks does NOT move the yellow playhead
+    const canvasBoxForPlayhead = await page.getByTestId('waveform-canvas-0').boundingBox();
+    assert.ok(canvasBoxForPlayhead, 'Waveform canvas boundingBox missing');
+    await page.mouse.click(
+      canvasBoxForPlayhead.x + canvasBoxForPlayhead.width * 0.55,
+      canvasBoxForPlayhead.y + 8,
+    );
+    await page.waitForTimeout(100);
+    const playheadBefore = (await page.getByTestId('waveform-playhead-0').innerText()).trim();
+    console.log('Playhead after ruler click:', playheadBefore);
+    assert.ok(
+      !playheadBefore.includes('00:00.000'),
+      `Expected non-zero playhead after clicking top ruler, got: ${playheadBefore}`,
+    );
+
+    const cue2StartMs = parseSrtTimeToMs(
+      await page.getByTestId('cue-row-1').locator('td').nth(1).innerText(),
+    );
+    const cue2EndMs = parseSrtTimeToMs(
+      await page.getByTestId('cue-row-1').locator('td').nth(2).innerText(),
+    );
+    const cue2MidMs = (cue2StartMs + cue2EndMs) / 2;
+    if (cue2MidMs > 0 && cue2MidMs < 11500) {
+      const cue2ClickX =
+        canvasBoxForPlayhead.x + (cue2MidMs / 12000) * canvasBoxForPlayhead.width;
+      await page.mouse.click(
+        cue2ClickX,
+        canvasBoxForPlayhead.y + canvasBoxForPlayhead.height * 0.55,
+      );
+      await page.waitForTimeout(80);
+      const playheadAfterCanvasCueClick = (
+        await page.getByTestId('waveform-playhead-0').innerText()
+      ).trim();
+      assert.equal(
+        playheadAfterCanvasCueClick,
+        playheadBefore,
+        `Clicking waveform cue block must not move playhead (${playheadBefore} -> ${playheadAfterCanvasCueClick})`,
+      );
+    }
+
     await page.getByTestId('cue-row-9').click();
     await page.getByText('Cue #10 详细属性调整').waitFor({ state: 'visible', timeout: 5000 });
     await page.getByText('ID: 10/31').waitFor({ state: 'visible', timeout: 5000 });
+    const playheadAfterRowClick = (
+      await page.getByTestId('waveform-playhead-0').innerText()
+    ).trim();
+    assert.equal(
+      playheadAfterRowClick,
+      playheadBefore,
+      `Clicking cue table row must not move playhead (${playheadBefore} -> ${playheadAfterRowClick})`,
+    );
 
     const prevEndTime = await page.getByTestId('cue-row-8').locator('td').nth(2).innerText();
     const prevEndMs = parseSrtTimeToMs(prevEndTime);

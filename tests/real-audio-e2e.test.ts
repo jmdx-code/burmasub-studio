@@ -15,11 +15,17 @@ import {
   SubtitleCueSchema,
 } from '../src/shared/types.js';
 
-const WORKSPACE_ROOT = path.resolve(import.meta.dirname, '..', '..');
-const SAMPLE_DIR = path.join(WORKSPACE_ROOT, '2026年12月2日');
+const WORKSPACE_ROOT = process.env.BURMASUB_E2E_ROOT
+  ? path.resolve(process.env.BURMASUB_E2E_ROOT)
+  : path.resolve(import.meta.dirname, '..', '..');
+const SAMPLE_DIR = process.env.BURMASUB_SAMPLE_DIR
+  ? path.resolve(process.env.BURMASUB_SAMPLE_DIR)
+  : path.join(WORKSPACE_ROOT, '2026年12月2日');
 const AUDIO_PATH = path.join(SAMPLE_DIR, 'video-output-624BE016-B087-4CC2-B6B2-8F08ABAAEE68-1.wav');
 const GT_SRT_PATH = path.join(SAMPLE_DIR, '字幕.srt');
-const MODELS_DIR = path.join(WORKSPACE_ROOT, 'Toolkit_Burmese_Subtitle', 'models');
+const MODELS_DIR = process.env.BURMASUB_MODELS_DIR
+  ? path.resolve(process.env.BURMASUB_MODELS_DIR)
+  : path.join(WORKSPACE_ROOT, 'Toolkit_Burmese_Subtitle', 'models');
 
 function percentile(sorted: ReadonlyArray<number>, p: number): number {
   if (sorted.length === 0) return 0;
@@ -138,11 +144,35 @@ describe.runIf(HAS_EXTERNAL_E2E_ASSETS)(
     ) / 10;
 
     console.info(
-      `[real-audio-e2e] 31 cues aligned in ${result.elapsedMs}ms | StartMAE=${startMae}ms (Med=${startMedian}ms, P90=${startP90}ms, <=200ms=${within200}%) | EndMAE=${endMae}ms (Med=${endMedian}ms, P90=${endP90}ms)`,
+      `[real-audio-e2e] provider=${result.executionProvider}${result.fallbackReason ? ` (fallback=${result.fallbackReason})` : ''} | 31 cues aligned in ${result.elapsedMs}ms | StartMAE=${startMae}ms (Med=${startMedian}ms, P90=${startP90}ms, <=200ms=${within200}%) | EndMAE=${endMae}ms (Med=${endMedian}ms, P90=${endP90}ms)`,
     );
 
+    if (process.platform === 'win32') {
+      expect(result.executionProvider).toBe('dml');
+    } else {
+      expect(['coreml', 'cuda', 'cpu']).toContain(result.executionProvider);
+    }
     expect(startMae).toBeLessThan(250);
     expect(endMae).toBeLessThan(250);
+  }, 60_000);
+
+  it('supports explicit computeDevice="cpu" selection cleanly', async () => {
+    const gtRaw = await readFile(GT_SRT_PATH, 'utf8');
+    const gtCues = parseSrt(gtRaw);
+    const blindLines = gtCues.map((c) => c.text);
+
+    const result = await alignAudioAndScript({
+      audioPath: AUDIO_PATH,
+      scriptLines: blindLines,
+      settings: {
+        ...DEFAULT_ALIGNMENT_SETTINGS,
+        computeDevice: 'cpu',
+      },
+      modelsDir: MODELS_DIR,
+    });
+
+    expect(result.executionProvider).toBe('cpu');
+    expect(result.cues).toHaveLength(31);
   }, 60_000);
 
   it('supports cancellation via AbortSignal', async () => {

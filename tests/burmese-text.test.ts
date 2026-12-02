@@ -93,6 +93,16 @@ describe('Pronunciation dictionary & dual-track normalization', () => {
     );
   });
 
+  it('skips ReDoS-prone nested quantifier regex patterns while allowing safe regexes', () => {
+    const regexDict: PronunciationEntry[] = [
+      { id: 'r1', pattern: '(a+)+$', replacement: 'bad', enabled: true, isRegex: true },
+      { id: 'r2', pattern: 'v\\d+', replacement: 'ဗားရှင်း', enabled: true, isRegex: true },
+    ];
+    expect(applyPronunciationDict('aaaaaaaaaaaaaaaaaaaaaaaaaa! v2', regexDict)).toBe(
+      'aaaaaaaaaaaaaaaaaaaaaaaaaa! ဗားရှင်း',
+    );
+  });
+
   it('keeps displayText exact while transforming alignText only', () => {
     const raw = '  Facebook AI 2026 မှာ 5G သုံးမယ် 🔥  ';
     const dual = prepareDualTrackText(raw, dict);
@@ -375,6 +385,21 @@ describe('Real-world Burmese samples, canonical codas, atomic numbers, and punct
     );
     expect(dualIgnored.displayText).toContain('(ရှင်ယောဟန် ၁၄:၁၄)');
     expect(dualIgnored.alignText).not.toContain('ရှင်ယောဟန်');
+    expect(dualIgnored.hasIgnoredTrailingParen).toBe(true);
+    expect(dualIgnored.hasIgnoredLeadingParen).toBe(false);
+
+    const dualTrailingScreenshot = prepareDualTrackText(
+      '📖 “သင်သည် အသက်မရှင်၊ သေရမည်။” (၄ ဓမ္မရာဇဝင် ၂၀:၁)',
+    );
+    expect(dualTrailingScreenshot.alignText).not.toContain('ဓမ္မရာဇဝင်');
+    expect(dualTrailingScreenshot.hasIgnoredTrailingParen).toBe(true);
+    expect(dualTrailingScreenshot.hasIgnoredLeadingParen).toBe(false);
+
+    const dualLeading = prepareDualTrackText(
+      '📖 (ရှင်ယောဟန် ၁၄:၁၄) “သင်တို့သည် ငါ၏နာမကိုအမှီပြု၍”',
+    );
+    expect(dualLeading.hasIgnoredLeadingParen).toBe(true);
+    expect(dualLeading.hasIgnoredTrailingParen).toBe(false);
 
     const dualKept = prepareDualTrackText(
       'တောင်းသည်အတိုင်းငါပြုမည်။ (ရှင်ယောဟန် ၁၄:၁၄)',
@@ -382,9 +407,13 @@ describe('Real-world Burmese samples, canonical codas, atomic numbers, and punct
       { ignoreParenthesizedNotes: false },
     );
     expect(dualKept.alignText).toContain('ရှင်ယောဟန်');
+    expect(dualKept.hasIgnoredTrailingParen).toBe(false);
+    expect(dualKept.hasIgnoredLeadingParen).toBe(false);
 
     const dualOnlyParens = prepareDualTrackText('(ရှင်ယောဟန် ၁၄:၁၄)');
     expect(dualOnlyParens.alignText).toContain('ရှင်ယောဟန်');
+    expect(dualOnlyParens.hasIgnoredTrailingParen).toBe(false);
+    expect(dualOnlyParens.hasIgnoredLeadingParen).toBe(false);
 
     expect(hasBurmeseScript('မင်္ဂလာပါ')).toBe(true);
     expect(hasBurmeseScript('', ['Hello', '၁၂၃'])).toBe(true);

@@ -7,6 +7,7 @@ import { EmptyOnboarding } from './components/EmptyOnboarding';
 import { ScriptCleanerModal } from './components/ScriptCleanerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TopToolbar } from './components/TopToolbar';
+import { APP_NAME, APP_VERSION } from './lib/app-meta';
 import { useStudioStore } from './state/useStudioStore';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -20,6 +21,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export function App() {
   const store = useStudioStore();
+
+  useEffect(() => {
+    document.title = `${APP_NAME} v${APP_VERSION}`;
+  }, []);
 
   // Global keyboard shortcuts (when not typing inside input/textarea/select)
   useEffect(() => {
@@ -78,7 +83,7 @@ export function App() {
         }
         const targetCue = cues[nextIdx];
         if (targetCue) {
-          store.selectCue(activeRow.id, targetCue.id, true);
+          store.selectCue(activeRow.id, targetCue.id, false);
         }
       }
     };
@@ -132,7 +137,7 @@ export function App() {
             getRowHeight={store.getRowHeight}
             onSetRowHeight={store.setRowHeight}
             onSelectRow={store.selectRow}
-            onSelectCue={(rowId, cueId) => store.selectCue(rowId, cueId, true)}
+            onSelectCue={(rowId, cueId) => store.selectCue(rowId, cueId, false)}
             onToggleRowSelect={store.toggleRowSelect}
             onToggleAllSelected={store.toggleAllSelected}
             onSortNatural={store.sortRowsNatural}
@@ -168,7 +173,7 @@ export function App() {
             minGapMs={store.settings.alignment.minGapMs}
             canUndo={store.canUndoActiveRow}
             canRedo={store.canRedoActiveRow}
-            onSelectCue={(rowId, cueId) => store.selectCue(rowId, cueId, true)}
+            onSelectCue={(rowId, cueId) => store.selectCue(rowId, cueId, false)}
             onUpdateCues={store.updateRowCues}
             onUndo={() => store.undoRowCues()}
             onRedo={() => store.redoRowCues()}

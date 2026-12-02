@@ -3,6 +3,8 @@ import {
   DEFAULT_ALIGNMENT_SETTINGS,
   type AlignmentSettings,
   type BatchProgressStage,
+  type ComputeDevicePreference,
+  type ExecutionProvider,
   type PronunciationEntry,
   type SubtitleCue,
 } from '../shared/types.js';
@@ -53,6 +55,8 @@ export interface AlignAudioAndScriptResult {
   peaks: number[];
   vadIslands: SpeechIsland[];
   elapsedMs: number;
+  executionProvider: ExecutionProvider;
+  fallbackReason: string | null;
 }
 
 interface CachedEngineSessions {
@@ -69,19 +73,34 @@ function computeIntraOpThreads(reservedCpuCores: number): number {
   return Math.max(1, cpuCount - reserved);
 }
 
+function formatProviderLabel(provider: ExecutionProvider): string {
+  switch (provider) {
+    case 'dml':
+      return 'DirectML GPU';
+    case 'coreml':
+      return 'CoreML GPU';
+    case 'cuda':
+      return 'CUDA GPU';
+    default:
+      return 'CPU';
+  }
+}
+
 async function getOrLoadSessions(
   mmsModelPath: string,
   mmsVocabPath: string,
   sileroVadPath: string,
   intraOpNumThreads: number,
+  computeDevice: ComputeDevicePreference,
 ): Promise<{ aligner: MmsAligner; vad: SileroVadSession }> {
-  const key = `${mmsModelPath}|${mmsVocabPath}|${sileroVadPath}|${intraOpNumThreads}`;
+  const key = `${mmsModelPath}|${mmsVocabPath}|${sileroVadPath}|${intraOpNumThreads}|${computeDevice}`;
   if (!cachedSessions || cachedSessions.key !== key) {
     if (cachedSessions) {
       void disposeCachedSessions();
     }
     const alignerPromise = loadMmsAligner(mmsModelPath, mmsVocabPath, {
       intraOpNumThreads,
+      computeDevice,
     });
     const vadPromise = loadSileroVad(sileroVadPath, {
       intraOpNumThreads: Math.min(2, intraOpNumThreads),
@@ -170,11 +189,13 @@ export async function alignAudioAndScript(
     message: 'Extracting RMS envelope & Silero VAD speech islands',
   });
   const intraOpNumThreads = computeIntraOpThreads(settings.reservedCpuCores);
+  const computeDevice = settings.computeDevice ?? 'auto';
   const sessionsPromise = getOrLoadSessions(
     modelPaths.mmsModelPath,
     modelPaths.mmsVocabPath,
     modelPaths.sileroVadPath,
     intraOpNumThreads,
+    computeDevice,
   );
 
   const rms = computeRmsFrames(decoded.samples);
@@ -188,10 +209,11 @@ export async function alignAudioAndScript(
   throwIfAborted(input.signal);
 
   // 3. Generate MMS-FA emissions (windowed, cancellable between chunks)
+  const providerLabel = formatProviderLabel(aligner.executionProvider);
   input.onProgress?.({
     stage: 'mms',
     progress: 38,
-    message: 'Running MMS-FA acoustic inference',
+    message: `Running MMS-FA acoustic inference (${providerLabel})`,
   });
   const emissionsResult = await generateEmissions(aligner, decoded.samples, {
     windowSeconds: 30,
@@ -202,7 +224,7 @@ export async function alignAudioAndScript(
       input.onProgress?.({
         stage: 'mms',
         progress: Math.round(38 + ratio * 48),
-        message: 'Running MMS-FA acoustic inference',
+        message: `Running MMS-FA acoustic inference (${formatProviderLabel(aligner.executionProvider)})`,
       });
     },
   });
@@ -248,5 +270,7 @@ export async function alignAudioAndScript(
     peaks,
     vadIslands: vadResult.speechIslands,
     elapsedMs,
+    executionProvider: aligner.executionProvider,
+    fallbackReason: aligner.fallbackReason,
   };
 }

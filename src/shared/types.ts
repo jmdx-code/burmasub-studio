@@ -68,6 +68,12 @@ export type BatchRow = z.infer<typeof BatchRowSchema>;
 export const AlignmentPresetSchema = z.enum(['smooth', 'tight', 'custom']);
 export type AlignmentPreset = z.infer<typeof AlignmentPresetSchema>;
 
+export const ComputeDevicePreferenceSchema = z.enum(['auto', 'cpu']);
+export type ComputeDevicePreference = z.infer<typeof ComputeDevicePreferenceSchema>;
+
+export const ExecutionProviderSchema = z.enum(['dml', 'coreml', 'cuda', 'cpu']);
+export type ExecutionProvider = z.infer<typeof ExecutionProviderSchema>;
+
 export const AlignmentSettingsSchema = z.object({
   preset: AlignmentPresetSchema.default('smooth'),
   onsetBacktrackMs: z.number().int().min(0).max(500).default(150),
@@ -77,6 +83,7 @@ export const AlignmentSettingsSchema = z.object({
   skipLockedRows: z.boolean().default(false),
   ignoreParenthesizedNotes: z.boolean().default(true),
   reservedCpuCores: z.number().int().min(0).max(16).default(2),
+  computeDevice: ComputeDevicePreferenceSchema.default('auto'),
 });
 export type AlignmentSettings = z.infer<typeof AlignmentSettingsSchema>;
 
@@ -89,6 +96,7 @@ export const DEFAULT_ALIGNMENT_SETTINGS: AlignmentSettings = {
   skipLockedRows: false,
   ignoreParenthesizedNotes: true,
   reservedCpuCores: 2,
+  computeDevice: 'auto',
 };
 
 export const ALIGNMENT_PRESETS: Record<'smooth' | 'tight', AlignmentSettings> = {
@@ -102,6 +110,7 @@ export const ALIGNMENT_PRESETS: Record<'smooth' | 'tight', AlignmentSettings> = 
     skipLockedRows: false,
     ignoreParenthesizedNotes: true,
     reservedCpuCores: 2,
+    computeDevice: 'auto',
   },
 };
 
@@ -210,6 +219,8 @@ export const ModelStatusSchema = z.object({
   }),
   downloading: z.boolean().optional(),
   downloadProgress: z.number().min(0).max(100).optional(),
+  activeExecutionProvider: ExecutionProviderSchema.optional(),
+  executionFallbackReason: z.string().nullable().optional(),
   error: z.string().nullable().optional(),
 });
 export type ModelStatus = z.infer<typeof ModelStatusSchema>;
@@ -239,6 +250,7 @@ export const BatchProgressEventSchema = z.object({
   durationMs: z.number().nonnegative().optional(),
   error: z.string().optional(),
   elapsedMs: z.number().nonnegative().optional(),
+  executionProvider: ExecutionProviderSchema.optional(),
 });
 export type BatchProgressEvent = z.infer<typeof BatchProgressEventSchema>;
 

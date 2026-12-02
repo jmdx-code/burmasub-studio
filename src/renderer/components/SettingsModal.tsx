@@ -20,6 +20,7 @@ import {
   type ModelStatus,
   type PronunciationEntry,
 } from '../../shared/types';
+import { APP_NAME, APP_VERSION } from '../lib/app-meta';
 import { formatBytes } from '../lib/cue-utils';
 
 export type SettingsTab = 'alignment' | 'dictionary' | 'models' | 'export';
@@ -123,7 +124,8 @@ export function SettingsModal({
       preset:
         key === 'skipLockedRows' ||
         key === 'ignoreParenthesizedNotes' ||
-        key === 'reservedCpuCores'
+        key === 'reservedCpuCores' ||
+        key === 'computeDevice'
           ? prev.preset
           : 'custom',
     }));
@@ -136,6 +138,7 @@ export function SettingsModal({
       skipLockedRows: prev.skipLockedRows,
       ignoreParenthesizedNotes: prev.ignoreParenthesizedNotes,
       reservedCpuCores: prev.reservedCpuCores,
+      computeDevice: prev.computeDevice,
     }));
   };
 
@@ -177,6 +180,23 @@ export function SettingsModal({
     setExportPref({ ...reset.export });
   };
 
+  const engineRuntimeLabel = (() => {
+    switch (modelStatus.activeExecutionProvider) {
+      case 'dml':
+        return 'ONNX Runtime · DirectML GPU';
+      case 'coreml':
+        return 'ONNX Runtime · CoreML GPU';
+      case 'cuda':
+        return 'ONNX Runtime · CUDA GPU';
+      case 'cpu':
+        return 'ONNX Runtime · CPU';
+      default:
+        return alignment.computeDevice === 'cpu'
+          ? 'ONNX Runtime · CPU'
+          : 'ONNX Runtime · GPU 优先';
+    }
+  })();
+
   // Dynamic schematic coordinates
   const onsetWidth = Math.min(80, Math.max(16, alignment.onsetBacktrackMs * 0.45));
   const tailWidth = Math.min(120, Math.max(20, alignment.tailHoldMs * 0.18));
@@ -206,7 +226,7 @@ export function SettingsModal({
                 偏好设置与离线引擎
               </h2>
               <p className="text-[11px] text-[#5E6877]">
-                macOS &amp; Windows 跨平台离线字幕强制对齐配置
+                {APP_NAME} v{APP_VERSION} · macOS &amp; Windows 跨平台离线字幕强制对齐配置
               </p>
             </div>
           </div>
@@ -296,7 +316,10 @@ export function SettingsModal({
                 </span>
               </div>
               <p className="font-mono-tabular text-[10px] text-[#5E6877]">
-                ONNX Runtime · CPU
+                {engineRuntimeLabel}
+              </p>
+              <p className="font-mono-tabular text-[10px] text-[#94A3B8] mt-0.5">
+                版本 v{APP_VERSION}
               </p>
             </div>
           </aside>
@@ -539,7 +562,7 @@ export function SettingsModal({
                     className="w-4 h-4 accent-[#2563EB] rounded cursor-pointer"
                   />
                   <span className="font-medium">
-                    对齐时忽略括号内经文章节/注释（如 `(ရှင်ယောဟန် ၁၄:၁၄)`，导出字幕仍完整保留）
+                    对齐时忽略括号内经文章节/注释（导出仍完整保留；若音频实际读出章节名将自动延长字幕时长覆盖）
                   </span>
                 </label>
               </div>
@@ -834,6 +857,60 @@ export function SettingsModal({
                         : '● 不可用'}
                     </span>
                   </div>
+                </div>
+
+                {/* Compute Acceleration Card */}
+                <div className="rounded-[6px] border border-[#DDE2EA] bg-[#F5F7FA] px-3.5 py-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[12px] font-semibold text-[#1C2026]">
+                        MMS-FA 推理加速设备
+                      </p>
+                      <p className="text-[11px] text-[#5E6877]">
+                        Windows 优先使用 DirectML 显卡加速，macOS 尝试 CoreML，无可用显卡或显存不足时自动无缝回退 CPU
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-[6px] bg-[#FFFFFF] border border-[#DDE2EA] p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateAlignmentField('computeDevice', 'auto')
+                        }
+                        className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium cursor-pointer ${
+                          alignment.computeDevice === 'auto'
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-[#5E6877] hover:text-[#1C2026]'
+                        }`}
+                      >
+                        自动 GPU 优先 (推荐)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateAlignmentField('computeDevice', 'cpu')
+                        }
+                        className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium cursor-pointer ${
+                          alignment.computeDevice === 'cpu'
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-[#5E6877] hover:text-[#1C2026]'
+                        }`}
+                      >
+                        仅使用 CPU
+                      </button>
+                    </div>
+                  </div>
+                  {modelStatus.activeExecutionProvider && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="px-2 py-0.5 rounded-[4px] bg-[#DCFCE7] text-[#15803D] font-mono-tabular font-medium">
+                        当前已验证后端: {engineRuntimeLabel}
+                      </span>
+                      {modelStatus.executionFallbackReason && (
+                        <span className="text-[#B45309] font-mono-tabular">
+                          (已回退: {modelStatus.executionFallbackReason})
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Model Actions & CPU Core Stepper */}

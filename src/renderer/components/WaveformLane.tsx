@@ -141,9 +141,9 @@ export function WaveformLane({
     const visMs = visibleWindowRef.current;
     const maxStart = maxViewStartRef.current;
 
-    if (cue.startMs < curStart) {
+    if (cue.endMs < curStart) {
       setViewStartMs(Math.max(0, cue.startMs - visMs * 0.15));
-    } else if (cue.startMs > curStart + visMs * 0.9) {
+    } else if (cue.startMs > curStart + visMs) {
       setViewStartMs(Math.min(maxStart, cue.startMs - visMs * 0.25));
     }
   }, [isActiveRow, selectedCueId, isPlaying, row.cues]);
@@ -334,12 +334,6 @@ export function WaveformLane({
     }
 
     // 5. Subtitle Cue Overlay Blocks
-    const activeRowPlayheadCueId = isActiveRow
-      ? row.cues.find(
-          (c) => playheadMs >= c.startMs && playheadMs <= c.endMs,
-        )?.id
-      : undefined;
-
     for (const cue of row.cues) {
       if (cue.endMs < clampedViewStartMs || cue.startMs > viewEndMs) {
         continue;
@@ -348,9 +342,7 @@ export function WaveformLane({
       const x1 = msToX(cue.startMs);
       const x2 = msToX(cue.endMs);
       const blockW = Math.max(4, x2 - x1);
-      const isSelected =
-        isActiveRow &&
-        (cue.id === selectedCueId || cue.id === activeRowPlayheadCueId);
+      const isSelected = isActiveRow && cue.id === selectedCueId;
       const hasQaWarn = Boolean(cue.qa && cue.qa.severity !== 'ok');
 
       // Block background tint
@@ -778,7 +770,10 @@ export function WaveformLane({
 
           <span className="h-3.5 w-px bg-[#232936] mx-0.5" />
 
-          <span className="font-mono-tabular text-[10px] text-[#CBD5E1]">
+          <span
+            data-testid={`waveform-playhead-${rowIndex}`}
+            className="font-mono-tabular text-[10px] text-[#CBD5E1]"
+          >
             光标: {formatDurationClock(isActiveRow ? playheadMs : 0)}
           </span>
         </div>

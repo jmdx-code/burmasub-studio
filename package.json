@@ -1,7 +1,7 @@
 {
   "name": "burmasub-studio",
-  "productName": "BurmaSub Studio",
-  "version": "0.1.1",
+  "productName": "批量对字幕-缅甸语版",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Cross-platform Burmese subtitle forced-alignment desktop studio (Silero VAD + MMS-FA)",
@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json",
     "test": "vitest run",
     "package:dir": "npm run build && electron-builder --dir",
-    "package:win": "npm run build && electron-builder --win",
+    "package:win": "npm run build && electron-builder --win dir --x64 --publish never",
     "package:mac": "npm run build && electron-builder --mac"
   },
   "dependencies": {
@@ -25,8 +25,8 @@
     "ffmpeg-static": "^5.2.0",
     "lucide-react": "^1.79.0",
     "onnxruntime-node": "^1.21.0",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -36,11 +36,11 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.2",
     "electron": "44.9.3",
-    "electron-builder": "26.15.3",
+    "electron-builder": "26.18.0",
     "playwright-core": "1.64.0",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9.3",
-    "vite": "8.3.4",
+    "vite": "8.4.1",
     "vitest": "5.0.5"
   }
 }

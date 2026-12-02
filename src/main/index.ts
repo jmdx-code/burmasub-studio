@@ -11,6 +11,13 @@ import { SettingsStore } from './settings-store.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const APP_DISPLAY_NAME = '批量对字幕-缅甸语版';
+
+// Keep userData in the stable ASCII "BurmaSub Studio" directory so existing
+// downloaded ONNX models (~320 MB) and settings.json are preserved after renaming
+// productName, and native ONNX Runtime model paths remain ASCII-safe.
+app.setPath('userData', path.join(app.getPath('appData'), 'BurmaSub Studio'));
+
 const previewCacheDir = path.join(
   os.tmpdir(),
   `burmasub-studio-preview-${process.pid}`,
@@ -101,7 +108,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
-    title: 'BurmaSub Studio',
+    title: `${APP_DISPLAY_NAME} v${app.getVersion()}`,
     backgroundColor: '#F5F7FA',
     show: false,
     autoHideMenuBar: process.platform !== 'darwin',
@@ -118,14 +125,50 @@ async function createMainWindow(): Promise<BrowserWindow> {
     win.show();
   });
 
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, targetUrl) => {
-    const devUrl = process.env.VITE_DEV_SERVER_URL;
-    if (devUrl && targetUrl.startsWith(devUrl)) {
-      return;
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
+  let allowedDevOrigin: string | null = null;
+  if (devServerUrl) {
+    try {
+      const parsedDev = new URL(devServerUrl);
+      if (parsedDev.protocol === 'http:' || parsedDev.protocol === 'https:') {
+        allowedDevOrigin = parsedDev.origin;
+      }
+    } catch {
+      allowedDevOrigin = null;
     }
-    if (targetUrl.startsWith('file://')) {
-      return;
+  }
+  const rendererIndexPath = path.resolve(__dirname, '../renderer/index.html');
+  const allowedFileHref = new URL(`file:///${rendererIndexPath.replace(/\\/g, '/')}`).href.toLowerCase();
+
+  // Enforce a strict Content-Security-Policy on the renderer session.
+  const cspHeader = allowedDevOrigin
+    ? `default-src 'self' ${allowedDevOrigin}; script-src 'self' 'unsafe-inline' ${allowedDevOrigin}; style-src 'self' 'unsafe-inline' ${allowedDevOrigin}; img-src 'self' data: blob: ${allowedDevOrigin}; font-src 'self' data: ${allowedDevOrigin}; media-src 'self' http://127.0.0.1:* blob:; connect-src 'self' http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* ${allowedDevOrigin}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' http://127.0.0.1:* blob:; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+  win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+    const headers = { ...(details.responseHeaders ?? {}) };
+    headers['Content-Security-Policy'] = [cspHeader];
+    callback({ responseHeaders: headers });
+  });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsedTarget = new URL(targetUrl);
+      if (allowedDevOrigin && parsedTarget.origin === allowedDevOrigin) {
+        return;
+      }
+      if (
+        parsedTarget.protocol === 'file:' &&
+        parsedTarget.href.split(/[?#]/)[0]?.toLowerCase() === allowedFileHref
+      ) {
+        return;
+      }
+    } catch {
+      // Malformed URL: block navigation below.
     }
     event.preventDefault();
   });
@@ -138,11 +181,10 @@ async function createMainWindow(): Promise<BrowserWindow> {
 
   mainWindow = win;
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
-  if (devServerUrl) {
+  if (devServerUrl && allowedDevOrigin) {
     await win.loadURL(devServerUrl);
   } else {
-    await win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    await win.loadFile(rendererIndexPath);
   }
 
   return win;
@@ -204,7 +246,7 @@ if (!gotSingleInstanceLock) {
       }
     });
   }).catch((err: unknown) => {
-    console.error('Failed to initialize BurmaSub Studio:', err);
+    console.error(`Failed to initialize ${APP_DISPLAY_NAME}:`, err);
     app.quit();
   });
 
@@ -220,7 +262,14 @@ if (!gotSingleInstanceLock) {
     if (isShuttingDown) return;
     isShuttingDown = true;
 
-    void cleanupResources().finally(() => {
+    let guardTimer: ReturnType<typeof setTimeout> | undefined;
+    const shutdownGuard = new Promise<void>((resolve) => {
+      guardTimer = setTimeout(resolve, 2500);
+      guardTimer.unref?.();
+    });
+
+    void Promise.race([cleanupResources(), shutdownGuard]).finally(() => {
+      if (guardTimer) clearTimeout(guardTimer);
       shutdownComplete = true;
       app.quit();
     });

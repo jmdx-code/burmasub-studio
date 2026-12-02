@@ -47,7 +47,7 @@ function normalizeStaticFfmpegPath(raw: unknown): string | null {
 /**
  * Cross-platform FFmpeg binary resolution:
  * explicit override -> process.env.FFMPEG_PATH -> ffmpeg-static (app.asar -> app.asar.unpacked)
- * -> D:\software\audiokit\ffmpeg_win\ffmpeg.exe -> 'ffmpeg' on PATH.
+ * -> 'ffmpeg' on PATH.
  */
 export function resolveFfmpegPath(explicitPath?: string): string {
   const candidates: string[] = [];
@@ -62,9 +62,6 @@ export function resolveFfmpegPath(explicitPath?: string): string {
   const staticPath = normalizeStaticFfmpegPath(ffmpegStatic);
   if (staticPath) {
     candidates.push(staticPath);
-  }
-  if (process.platform === 'win32') {
-    candidates.push('D:\\software\\audiokit\\ffmpeg_win\\ffmpeg.exe');
   }
 
   for (const candidate of candidates) {

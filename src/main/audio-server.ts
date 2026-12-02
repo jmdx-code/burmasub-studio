@@ -152,7 +152,13 @@ export class AudioStreamServer {
     this.registry.clear();
     if (!srv) return;
     await new Promise<void>((resolve) => {
-      srv.close(() => resolve());
+      const timer = setTimeout(resolve, 1000);
+      timer.unref?.();
+      srv.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      srv.closeAllConnections?.();
     });
   }
 
@@ -187,6 +193,15 @@ export class AudioStreamServer {
     if (method !== 'GET' && method !== 'HEAD') {
       res.writeHead(405, { Allow: 'GET, HEAD' });
       res.end();
+      return;
+    }
+
+    // Reject requests with unexpected Host headers (mitigates DNS rebinding).
+    const hostHeader = (req.headers.host ?? '').toLowerCase();
+    const expectedHost = this.port !== null ? `127.0.0.1:${this.port}` : null;
+    if (expectedHost && hostHeader !== expectedHost) {
+      res.writeHead(403);
+      res.end('Forbidden');
       return;
     }
 
@@ -263,6 +278,7 @@ export class AudioStreamServer {
         'Content-Range': `bytes ${parsed.start}-${parsed.end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       });
 
       if (method === 'HEAD') {
@@ -279,6 +295,7 @@ export class AudioStreamServer {
       'Content-Length': String(fileSize),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     });
 
     if (method === 'HEAD') {

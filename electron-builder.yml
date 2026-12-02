@@ -1,5 +1,5 @@
 appId: com.burmasub.studio
-productName: "BurmaSub Studio"
+productName: "批量对字幕-缅甸语版"
 asar: true
 asarUnpack:
   - "**/node_modules/onnxruntime-node/**"
@@ -13,22 +13,21 @@ files:
   - "package.json"
 win:
   icon: build/icon.ico
+  artifactName: "BurmaSub-Studio-${version}-win-${arch}.${ext}"
   target:
-    - target: nsis
-      arch:
-        - x64
-    - target: portable
+    - target: dir
       arch:
         - x64
 nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
-  createStartMenuShortcut: true
+  unicode: true
+  artifactName: "BurmaSub-Studio-Setup-${version}-${arch}.${ext}"
 mac:
   icon: build/icon.png
   category: public.app-category.video
+  artifactName: "BurmaSub-Studio-${version}-mac-${arch}.${ext}"
   target:
     - target: dmg
       arch:
         - arm64
+dmg:
+  title: "BurmaSub Studio ${version}"

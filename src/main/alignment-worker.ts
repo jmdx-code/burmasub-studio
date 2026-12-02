@@ -9,6 +9,7 @@ import { runSileroVad, type SpeechIsland } from '../engine/silero-vad.js';
 import type {
   AlignmentSettings,
   BatchProgressStage,
+  ExecutionProvider,
   PronunciationEntry,
   SubtitleCue,
 } from '../shared/types.js';
@@ -61,6 +62,8 @@ export type WorkerResponse =
       vadIslands: SpeechIsland[];
       previewWavPath: string | null;
       elapsedMs: number;
+      executionProvider: ExecutionProvider;
+      fallbackReason: string | null;
     }
   | {
       type: 'vadResult';
@@ -105,8 +108,47 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
 
+function resolveMessagePort(): {
+  postMessage: (msg: WorkerResponse) => void;
+  onMessage: (listener: (msg: WorkerRequest) => void) => void;
+} | null {
+  const utilityPort = (
+    process as NodeJS.Process & {
+      parentPort?: {
+        postMessage: (msg: unknown) => void;
+        on: (event: 'message', listener: (ev: { data: unknown }) => void) => void;
+      };
+    }
+  ).parentPort;
+
+  if (utilityPort) {
+    return {
+      postMessage: (msg) => utilityPort.postMessage(msg),
+      onMessage: (listener) => {
+        utilityPort.on('message', (ev) => {
+          listener(ev.data as WorkerRequest);
+        });
+      },
+    };
+  }
+
+  if (!isMainThread && parentPort) {
+    const workerPort = parentPort;
+    return {
+      postMessage: (msg) => workerPort.postMessage(msg),
+      onMessage: (listener) => {
+        workerPort.on('message', (msg: WorkerRequest) => {
+          listener(msg);
+        });
+      },
+    };
+  }
+
+  return null;
+}
+
 function startWorkerLoop(): void {
-  const port = parentPort;
+  const port = resolveMessagePort();
   if (!port) {
     throw new Error('alignment-worker started without parentPort');
   }
@@ -187,7 +229,7 @@ function startWorkerLoop(): void {
     }
   };
 
-  port.on('message', (msg: WorkerRequest) => {
+  port.onMessage((msg: WorkerRequest) => {
     switch (msg.type) {
       case 'align': {
         const p = msg.payload;
@@ -256,6 +298,8 @@ function startWorkerLoop(): void {
               vadIslands: result.vadIslands,
               previewWavPath: resolvedPreviewPath,
               elapsedMs: result.elapsedMs,
+              executionProvider: result.executionProvider,
+              fallbackReason: result.fallbackReason,
             });
           },
         });
@@ -342,6 +386,6 @@ function startWorkerLoop(): void {
   });
 }
 
-if (!isMainThread) {
+if (resolveMessagePort()) {
   startWorkerLoop();
 }

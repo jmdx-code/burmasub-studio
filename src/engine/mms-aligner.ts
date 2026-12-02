@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import * as ort from 'onnxruntime-node';
 import { prepareDualTrackText, uromanMyanmar } from '../shared/burmese-text.js';
-import type { PronunciationEntry } from '../shared/types.js';
+import type {
+  ComputeDevicePreference,
+  ExecutionProvider,
+  PronunciationEntry,
+} from '../shared/types.js';
 import { FRAME_STRIDE_SAMPLES, SAMPLE_RATE } from './ffmpeg.js';
 
 export interface MmsAligner {
@@ -15,6 +19,9 @@ export interface MmsAligner {
   modelPath: string;
   vocabPath: string;
   intraOpNumThreads: number;
+  executionProvider: ExecutionProvider;
+  fallbackReason: string | null;
+  computeDevice: ComputeDevicePreference;
 }
 
 export interface EmissionsResult {
@@ -39,6 +46,8 @@ export interface RawAlignedCue {
   alignText: string;
   romanText: string;
   convertedZawgyi: boolean;
+  hasIgnoredLeadingParen?: boolean;
+  hasIgnoredTrailingParen?: boolean;
   rawStartMs: number;
   rawEndMs: number;
   startFrame: number;
@@ -76,10 +85,113 @@ function createAbortError(message = 'MMS alignment aborted'): Error {
   return err;
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+export function getCandidateExecutionProviders(
+  computeDevice: ComputeDevicePreference,
+  platform: NodeJS.Platform = process.platform,
+): ExecutionProvider[] {
+  if (computeDevice === 'cpu') {
+    return ['cpu'];
+  }
+  if (platform === 'win32') {
+    return ['dml', 'cpu'];
+  }
+  if (platform === 'darwin') {
+    return ['coreml', 'cpu'];
+  }
+  if (platform === 'linux') {
+    return ['cuda', 'cpu'];
+  }
+  return ['cpu'];
+}
+
+function verifyLogitsSampleFinite(
+  logitsData: Float32Array,
+  sampleLimit = 64,
+): boolean {
+  if (logitsData.length === 0) return false;
+  const headCount = Math.min(sampleLimit, logitsData.length);
+  for (let i = 0; i < headCount; i++) {
+    if (!Number.isFinite(logitsData[i])) return false;
+  }
+  const tailStart = Math.max(headCount, logitsData.length - sampleLimit);
+  for (let i = tailStart; i < logitsData.length; i++) {
+    if (!Number.isFinite(logitsData[i])) return false;
+  }
+  return true;
+}
+
+async function createMmsSessionForProvider(
+  modelPath: string,
+  provider: ExecutionProvider,
+  intraOpNumThreads: number,
+  expectedBaseVocabSize: number,
+): Promise<ort.InferenceSession> {
+  const sessionOptions: ort.InferenceSession.SessionOptions = {
+    executionProviders: [provider],
+    intraOpNumThreads,
+    interOpNumThreads: 1,
+    logSeverityLevel: 3,
+    ...(provider === 'dml'
+      ? {
+          executionMode: 'sequential',
+          enableMemPattern: false,
+          graphOptimizationLevel: 'all',
+        }
+      : provider !== 'cpu'
+        ? {
+            graphOptimizationLevel: 'all',
+          }
+        : {}),
+  };
+
+  const session = await ort.InferenceSession.create(modelPath, sessionOptions);
+  if (provider === 'cpu') {
+    return session;
+  }
+
+  try {
+    const probeSamples = new Float32Array(SAMPLE_RATE);
+    for (let i = 0; i < probeSamples.length; i++) {
+      probeSamples[i] = 0.001 * Math.sin(i * 0.05);
+    }
+    const inputName = session.inputNames[0] ?? 'input_values';
+    const outputName = session.outputNames[0] ?? 'logits';
+    const probeTensor = new ort.Tensor('float32', probeSamples, [1, SAMPLE_RATE]);
+    const outputs = await session.run({ [inputName]: probeTensor });
+    const logitsTensor = outputs[outputName];
+    if (!logitsTensor) {
+      throw new Error(`Probe output missing tensor "${outputName}"`);
+    }
+    const dims = logitsTensor.dims;
+    if (
+      dims.length !== 3 ||
+      (dims[1] ?? 0) <= 0 ||
+      (dims[2] ?? 0) !== expectedBaseVocabSize
+    ) {
+      throw new Error(`Unexpected probe output dims: [${dims.join(',')}]`);
+    }
+    const logitsData = logitsTensor.data as Float32Array;
+    if (!verifyLogitsSampleFinite(logitsData, 128)) {
+      throw new Error('Probe logits contained non-finite values');
+    }
+    return session;
+  } catch (err) {
+    await session.release().catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function loadMmsAligner(
   modelPath: string,
   vocabPath: string,
-  options: { intraOpNumThreads?: number } = {},
+  options: {
+    intraOpNumThreads?: number;
+    computeDevice?: ComputeDevicePreference;
+  } = {},
 ): Promise<MmsAligner> {
   const rawJson = await readFile(vocabPath, 'utf8');
   const vocabRaw = JSON.parse(rawJson) as Record<string, unknown>;
@@ -99,11 +211,35 @@ export async function loadMmsAligner(
   }
 
   const intraOpNumThreads = Math.max(1, Math.floor(options.intraOpNumThreads ?? 2));
-  const session = await ort.InferenceSession.create(modelPath, {
-    executionProviders: ['cpu'],
-    intraOpNumThreads,
-    interOpNumThreads: 1,
-  });
+  const computeDevice: ComputeDevicePreference = options.computeDevice ?? 'auto';
+  const candidates = getCandidateExecutionProviders(computeDevice);
+
+  let session: ort.InferenceSession | null = null;
+  let activeProvider: ExecutionProvider = 'cpu';
+  const fallbackNotes: string[] = [];
+
+  for (const candidate of candidates) {
+    try {
+      session = await createMmsSessionForProvider(
+        modelPath,
+        candidate,
+        intraOpNumThreads,
+        baseVocabSize,
+      );
+      activeProvider = candidate;
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (candidate === 'cpu') {
+        throw err;
+      }
+      fallbackNotes.push(`${candidate}: ${msg}`);
+    }
+  }
+
+  if (!session) {
+    throw new Error('Failed to create MMS ONNX InferenceSession on any execution provider');
+  }
 
   return {
     session,
@@ -116,6 +252,9 @@ export async function loadMmsAligner(
     modelPath,
     vocabPath,
     intraOpNumThreads,
+    executionProvider: activeProvider,
+    fallbackReason: fallbackNotes.length > 0 ? fallbackNotes.join('; ') : null,
+    computeDevice,
   };
 }
 
@@ -203,11 +342,49 @@ export async function generateEmissions(
 
     const sliceStart = w * windowSamples;
     const chunk = padded.subarray(sliceStart, sliceStart + chunkLen);
-    const inputTensor = new ort.Tensor('float32', chunk, [1, chunkLen]);
-    const outputs = await aligner.session.run({ [inputName]: inputTensor });
-    const logitsTensor = outputs[outputName];
-    if (!logitsTensor) {
-      throw new Error(`MMS ONNX output missing tensor "${outputName}"`);
+
+    let logitsTensor: ort.Tensor | undefined;
+    try {
+      const activeInputName = aligner.session.inputNames[0] ?? inputName;
+      const activeOutputName = aligner.session.outputNames[0] ?? outputName;
+      const inputTensor = new ort.Tensor('float32', chunk, [1, chunkLen]);
+      const outputs = await aligner.session.run({ [activeInputName]: inputTensor });
+      logitsTensor = outputs[activeOutputName];
+      if (!logitsTensor) {
+        throw new Error(`MMS ONNX output missing tensor "${activeOutputName}"`);
+      }
+      if (!verifyLogitsSampleFinite(logitsTensor.data as Float32Array)) {
+        throw new Error(`MMS ${aligner.executionProvider} logits contained non-finite values`);
+      }
+    } catch (err) {
+      if (isAbortError(err) || options.signal?.aborted) {
+        throw createAbortError('MMS inference cancelled');
+      }
+      if (aligner.executionProvider === 'cpu') {
+        throw err;
+      }
+
+      const failedProvider = aligner.executionProvider;
+      const failMsg = err instanceof Error ? err.message : String(err);
+      await aligner.session.release().catch(() => undefined);
+      const cpuSession = await createMmsSessionForProvider(
+        aligner.modelPath,
+        'cpu',
+        aligner.intraOpNumThreads,
+        aligner.baseVocabSize,
+      );
+      aligner.session = cpuSession;
+      aligner.executionProvider = 'cpu';
+      aligner.fallbackReason = `${failedProvider} runtime fallback: ${failMsg}`;
+
+      const cpuInputName = aligner.session.inputNames[0] ?? inputName;
+      const cpuOutputName = aligner.session.outputNames[0] ?? outputName;
+      const retryInput = new ort.Tensor('float32', chunk, [1, chunkLen]);
+      const retryOutputs = await aligner.session.run({ [cpuInputName]: retryInput });
+      logitsTensor = retryOutputs[cpuOutputName];
+      if (!logitsTensor) {
+        throw new Error(`MMS CPU fallback output missing tensor "${cpuOutputName}"`);
+      }
     }
 
     const dims = logitsTensor.dims;
@@ -481,6 +658,8 @@ export function alignLines({
       displayText: dual.displayText,
       alignText: dual.alignText,
       convertedZawgyi: dual.convertedZawgyi,
+      hasIgnoredLeadingParen: dual.hasIgnoredLeadingParen,
+      hasIgnoredTrailingParen: dual.hasIgnoredTrailingParen,
       romanWords,
     };
   });
@@ -540,6 +719,8 @@ export function alignLines({
         alignText: item.alignText,
         romanText: item.romanWords.join(' '),
         convertedZawgyi: item.convertedZawgyi,
+        hasIgnoredLeadingParen: item.hasIgnoredLeadingParen,
+        hasIgnoredTrailingParen: item.hasIgnoredTrailingParen,
         rawStartMs: 0,
         rawEndMs: 0,
         startFrame: 0,
@@ -610,6 +791,8 @@ export function alignLines({
       alignText: item.alignText,
       romanText: item.romanWords.join(' '),
       convertedZawgyi: item.convertedZawgyi,
+      hasIgnoredLeadingParen: item.hasIgnoredLeadingParen,
+      hasIgnoredTrailingParen: item.hasIgnoredTrailingParen,
       rawStartMs: startMs,
       rawEndMs: endMs,
       startFrame,

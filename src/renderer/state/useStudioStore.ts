@@ -329,6 +329,13 @@ export function useStudioStore() {
         }),
       );
 
+      if (event.executionProvider) {
+        setModelStatus((prev) => ({
+          ...prev,
+          activeExecutionProvider: event.executionProvider,
+        }));
+      }
+
       if (event.cues && event.cues.length > 0 && event.status === 'done') {
         setActiveRowId((curr) => curr ?? event.rowId);
         if (activeRowIdRef.current === event.rowId) {
@@ -487,7 +494,7 @@ export function useStudioStore() {
   );
 
   const selectCue = useCallback(
-    (rowId: string, cueId: string, seekToStart = true) => {
+    (rowId: string, cueId: string, seekToStart = false) => {
       setActiveRowId(rowId);
       setSelectedCueId(cueId);
       if (seekToStart) {
@@ -1389,6 +1396,7 @@ export function useStudioStore() {
         try {
           const saved = await bridge.saveSettings(patch);
           setSettings(saved);
+          void bridge.getModelStatus().then(setModelStatus).catch(() => undefined);
           showNotice('success', '设置已保存');
           return saved;
         } catch (err) {

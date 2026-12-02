@@ -271,4 +271,168 @@ describe('boundary-refiner', () => {
     expect(cues[3]?.qa?.flags).toContain('unaligned');
     expect(cues[3]?.qa?.severity).toBe('error');
   });
+
+  it('extends cue endMs across unclaimed spoken parenthesized citation without intruding into next cue', () => {
+    // Mirrors Cue #7 screenshot geometry: verse ends at 41740ms, spoken citation (၄ ဓမ္မရာဇဝင် ၂၀:၁) spans 42200..45700ms, Cue #8 starts at 46760ms
+    const audio = makeAudioFeatures(52000, [
+      { startMs: 39140, endMs: 41740 },
+      { startMs: 42200, endMs: 45700 },
+      { startMs: 46760, endMs: 51027 },
+    ]);
+
+    const rawCues: RawAlignedCue[] = [
+      makeRawCue({
+        index: 1,
+        displayText: '📖 “သင်သည် အသက်မရှင်၊ သေရမည်။” (၄ ဓမ္မရာဇဝင် ၂၀:၁)',
+        alignText: 'သင်သည် အသက်မရှင် သေရမည်',
+        hasIgnoredTrailingParen: true,
+        rawStartMs: 39140,
+        rawEndMs: 41740,
+      }),
+      makeRawCue({
+        index: 2,
+        displayText: 'ဟေဇကိမင်းကြီးက ရှည်ရှည်ဝေးဝေး ဆုမတောင်းခဲ့ပါဘူး။',
+        alignText: 'ဟေဇကိမင်းကြီးက ရှည်ရှည်ဝေးဝေး ဆုမတောင်းခဲ့ပါဘူး',
+        rawStartMs: 46760,
+        rawEndMs: 51027,
+      }),
+    ];
+
+    const { cues } = refineAlignmentBoundaries(
+      rawCues,
+      audio,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(cues).toHaveLength(2);
+    // Absorbs spoken island [42200, 45700] + tailHoldMs (400ms) -> 46100ms, leaving clean safety gap before Cue #2 (46760ms)
+    expect(cues[0]?.endMs).toBe(46100);
+    expect(cues[0]!.endMs).toBeLessThanOrEqual(
+      cues[1]!.startMs - DEFAULT_ALIGNMENT_SETTINGS.minGapMs,
+    );
+  });
+
+  it('absorbs multi-island and continuous spoken citations up to nextStart - minGapMs', () => {
+    const audioMulti = makeAudioFeatures(20000, [
+      { startMs: 1000, endMs: 4000 },
+      { startMs: 4500, endMs: 5600 },
+      { startMs: 6000, endMs: 7400 },
+      { startMs: 10000, endMs: 14000 },
+    ]);
+
+    const rawMulti: RawAlignedCue[] = [
+      makeRawCue({
+        index: 1,
+        hasIgnoredTrailingParen: true,
+        rawStartMs: 1000,
+        rawEndMs: 4000,
+      }),
+      makeRawCue({
+        index: 2,
+        rawStartMs: 10000,
+        rawEndMs: 14000,
+      }),
+    ];
+
+    const { cues: multiCues } = refineAlignmentBoundaries(
+      rawMulti,
+      audioMulti,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(multiCues[0]?.endMs).toBe(7400 + DEFAULT_ALIGNMENT_SETTINGS.tailHoldMs);
+
+    // Continuous VAD island spanning straight from spoken citation into next cue
+    const audioCont = makeAudioFeatures(15000, [
+      { startMs: 1000, endMs: 3500 },
+      { startMs: 4000, endMs: 12000 },
+    ]);
+    const rawCont: RawAlignedCue[] = [
+      makeRawCue({
+        index: 1,
+        hasIgnoredTrailingParen: true,
+        rawStartMs: 1000,
+        rawEndMs: 3500,
+      }),
+      makeRawCue({
+        index: 2,
+        rawStartMs: 7500,
+        rawEndMs: 12000,
+      }),
+    ];
+
+    const { cues: contCues } = refineAlignmentBoundaries(
+      rawCont,
+      audioCont,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(contCues[0]?.endMs).toBe(
+      contCues[1]!.startMs - DEFAULT_ALIGNMENT_SETTINGS.minGapMs,
+    );
+  });
+
+  it('does NOT over-extend unspoken parenthesized citations when pause only has silence/low-RMS BGM', () => {
+    const audio = makeAudioFeatures(12000, [
+      { startMs: 1000, endMs: 3500 },
+      { startMs: 7500, endMs: 11000 },
+    ]);
+    // Inject soft background music RMS in the pause (4000..7000ms), while Silero VAD islands remain silent in the gap
+    const f0 = Math.floor(4000 / 20);
+    const f1 = Math.floor(7000 / 20);
+    for (let f = f0; f < f1; f++) {
+      audio.rms.rmsLinear[f] = 0.025;
+    }
+
+    const rawCues: RawAlignedCue[] = [
+      makeRawCue({
+        index: 1,
+        hasIgnoredTrailingParen: true,
+        rawStartMs: 1000,
+        rawEndMs: 3500,
+      }),
+      makeRawCue({
+        index: 2,
+        rawStartMs: 7500,
+        rawEndMs: 11000,
+      }),
+    ];
+
+    const { cues } = refineAlignmentBoundaries(
+      rawCues,
+      audio,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(cues[0]?.endMs).toBe(3500 + DEFAULT_ALIGNMENT_SETTINGS.tailHoldMs);
+  });
+
+  it('pulls startMs backward across unclaimed leading speech island when hasIgnoredLeadingParen is true', () => {
+    const audio = makeAudioFeatures(12000, [
+      { startMs: 400, endMs: 1500 },
+      { startMs: 2200, endMs: 4100 },
+      { startMs: 4600, endMs: 7800 },
+    ]);
+
+    const rawCues: RawAlignedCue[] = [
+      makeRawCue({
+        index: 1,
+        rawStartMs: 400,
+        rawEndMs: 1500,
+      }),
+      makeRawCue({
+        index: 2,
+        displayText: '(ရှင်ယောဟန် ၁၄:၁၄) “သင်တို့သည်...”',
+        hasIgnoredLeadingParen: true,
+        rawStartMs: 4600,
+        rawEndMs: 7800,
+      }),
+    ];
+
+    const { cues } = refineAlignmentBoundaries(
+      rawCues,
+      audio,
+      DEFAULT_ALIGNMENT_SETTINGS,
+    );
+    expect(cues[1]?.startMs).toBe(2200);
+    expect(cues[0]!.endMs).toBeLessThanOrEqual(
+      cues[1]!.startMs - DEFAULT_ALIGNMENT_SETTINGS.minGapMs,
+    );
+  });
 });

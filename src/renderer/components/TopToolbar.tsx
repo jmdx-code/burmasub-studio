@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ModelStatus } from '../../shared/types';
+import { APP_VERSION } from '../lib/app-meta';
 import type { ActiveModalState } from '../state/useStudioStore';
 
 interface TopToolbarProps {
@@ -72,7 +73,14 @@ export function TopToolbar({
             </svg>
           </div>
           <span className="text-[14px] font-bold tracking-tight text-[#1C2026] whitespace-nowrap">
-            BURMASUB <span className="text-[#2563EB]">STUDIO</span>
+            批量对字幕<span className="text-[#2563EB]">-缅甸语版</span>
+          </span>
+          <span
+            data-testid="app-version-badge"
+            title={`当前版本 v${APP_VERSION}`}
+            className="px-1.5 py-0.5 rounded-[4px] bg-[#EEF1F5] border border-[#DDE2EA] font-mono-tabular text-[10px] font-semibold text-[#5E6877] whitespace-nowrap"
+          >
+            v{APP_VERSION}
           </span>
         </div>
 
@@ -81,7 +89,7 @@ export function TopToolbar({
         <button
           type="button"
           onClick={() => onOpenSettings('models')}
-          title="点击查看或管理离线声学模型 (CPU)"
+          title="点击查看或管理离线声学模型与加速设备"
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
             modelStatus.ready
               ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D] hover:bg-[#DCFCE7]'

@@ -99,6 +99,8 @@ export interface DualTrackText {
   displayText: string;
   alignText: string;
   convertedZawgyi: boolean;
+  hasIgnoredLeadingParen?: boolean;
+  hasIgnoredTrailingParen?: boolean;
 }
 
 export interface SplitSyllableOptions {
@@ -324,6 +326,22 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const MAX_DICT_REGEX_LEN = 200;
+
+/**
+ * Reject obviously unsafe user-supplied regexes (e.g. nested quantifiers that can cause ReDoS).
+ */
+function isSafeUserRegex(pattern: string): boolean {
+  if (pattern.length === 0 || pattern.length > MAX_DICT_REGEX_LEN) {
+    return false;
+  }
+  // Detect nested quantifiers such as (a+)+, (a*)*, (a+){2,}, (.+)+
+  if (/\([^)]*[+*?]\)[+*?{]/.test(pattern)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Apply English/loanword phonetic replacements on alignment track only.
  */
@@ -337,6 +355,9 @@ export function applyPronunciationDict(
     const flags = entry.caseSensitive ? 'g' : 'gi';
     let re: RegExp;
     if (entry.isRegex) {
+      if (!isSafeUserRegex(entry.pattern)) {
+        continue;
+      }
       try {
         re = new RegExp(entry.pattern, flags);
       } catch {
@@ -368,13 +389,24 @@ export function prepareDualTrackText(
   }
   // Strip emojis, pictographs, variation selectors, zero-width joiners
   alignText = alignText.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ');
+  let hasIgnoredLeadingParen = false;
+  let hasIgnoredTrailingParen = false;
   // Optionally ignore parenthesized Bible citations / non-spoken stage notes on Alignment Track only
   if (options.ignoreParenthesizedNotes !== false) {
+    const preParenText = alignText.trim();
     const withoutParens = alignText.replace(
       /[(\uFF08][^()\uFF08\uFF09]{1,80}[)\uFF09]/g,
       ' ',
     );
     if (/[a-zA-Z0-9\u1000-\u109F]/.test(withoutParens)) {
+      hasIgnoredTrailingParen =
+        /[(\uFF08][^()\uFF08\uFF09]{1,80}[)\uFF09][\s။၊.,!?;:"'“”‘’]*$/.test(
+          preParenText,
+        );
+      hasIgnoredLeadingParen =
+        /^[\s။၊.,!?;:"'“”‘’]*[(\uFF08][^()\uFF08\uFF09]{1,80}[)\uFF09]/.test(
+          preParenText,
+        );
       alignText = withoutParens;
     }
   }
@@ -390,7 +422,13 @@ export function prepareDualTrackText(
     ' ',
   );
   alignText = alignText.replace(/\s+/g, ' ').trim();
-  return { displayText, alignText, convertedZawgyi };
+  return {
+    displayText,
+    alignText,
+    convertedZawgyi,
+    hasIgnoredLeadingParen,
+    hasIgnoredTrailingParen,
+  };
 }
 
 /**

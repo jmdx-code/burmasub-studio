@@ -27,6 +27,159 @@ export interface RefinedBoundariesResult {
 
 const TAIL_PRONUNCIATION_SCAN_MS = 60;
 const MIN_CUE_DURATION_MS = 80;
+const MAX_PAREN_SPEECH_PAUSE_MS = 2200;
+const MAX_PAREN_TOUCHING_PAUSE_MS = 1500;
+const MIN_STANDALONE_PAREN_SPEECH_MS = 200;
+const MIN_TOUCHING_PAREN_SPEECH_MS = 350;
+const MAX_PAREN_EXTENSION_MS = 10_000;
+
+interface TimeInterval {
+  startMs: number;
+  endMs: number;
+}
+
+function collectSpeechSegments(
+  audio: BoundaryRefinerAudioContext,
+  energyThresh: number,
+): TimeInterval[] {
+  // Prefer Silero VAD islands whenever VAD ran so low-energy background music in pauses never triggers false extension
+  if (audio.vad) {
+    return [...audio.vad.speechIslands].sort((a, b) => a.startMs - b.startMs);
+  }
+
+  const rmsLinear = audio.rms?.rmsLinear;
+  const frameMs = audio.rms?.strideMs ?? 20;
+  if (!rmsLinear || rmsLinear.length === 0) {
+    return [];
+  }
+
+  const raw: TimeInterval[] = [];
+  let active = false;
+  let startIdx = 0;
+  for (let f = 0; f < rmsLinear.length; f++) {
+    const isSpeech = (rmsLinear[f] ?? 0) >= energyThresh;
+    if (!active && isSpeech) {
+      active = true;
+      startIdx = f;
+    } else if (active && !isSpeech) {
+      active = false;
+      raw.push({
+        startMs: Math.round(startIdx * frameMs),
+        endMs: Math.round(f * frameMs),
+      });
+    }
+  }
+  if (active) {
+    raw.push({
+      startMs: Math.round(startIdx * frameMs),
+      endMs: Math.round(rmsLinear.length * frameMs),
+    });
+  }
+
+  const merged: TimeInterval[] = [];
+  for (const seg of raw) {
+    const last = merged[merged.length - 1];
+    if (last && seg.startMs - last.endMs <= 120) {
+      last.endMs = seg.endMs;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  return merged.filter((seg) => seg.endMs - seg.startMs >= 80);
+}
+
+function resolveSpokenParenTailEndMs(
+  baseEndMs: number,
+  maxAllowedEndMs: number,
+  speechSegments: ReadonlyArray<TimeInterval>,
+): number {
+  if (maxAllowedEndMs <= baseEndMs || speechSegments.length === 0) {
+    return baseEndMs;
+  }
+
+  const hardLimitMs = Math.min(maxAllowedEndMs, baseEndMs + MAX_PAREN_EXTENSION_MS);
+  let curEnd = baseEndMs;
+
+  for (const seg of speechSegments) {
+    if (seg.endMs <= curEnd) continue;
+    if (seg.startMs >= hardLimitMs) break;
+
+    const gap = Math.max(0, seg.startMs - curEnd);
+    const touchesNext = seg.endMs > maxAllowedEndMs;
+    const maxPause = touchesNext
+      ? MAX_PAREN_TOUCHING_PAUSE_MS
+      : MAX_PAREN_SPEECH_PAUSE_MS;
+    if (gap > maxPause) {
+      break;
+    }
+
+    const clippedStart = Math.max(curEnd, seg.startMs);
+    const clippedEnd = Math.min(hardLimitMs, seg.endMs);
+    const clippedDur = clippedEnd - clippedStart;
+    const minDur = touchesNext
+      ? MIN_TOUCHING_PAREN_SPEECH_MS
+      : MIN_STANDALONE_PAREN_SPEECH_MS;
+
+    if (clippedDur < minDur) {
+      if (touchesNext) {
+        // Brief onset bleed from next cue right at maxAllowedEndMs; stop without absorbing
+        break;
+      }
+      continue;
+    }
+
+    curEnd = clippedEnd;
+  }
+
+  return curEnd;
+}
+
+function resolveSpokenParenLeadStartMs(
+  baseStartMs: number,
+  minAllowedStartMs: number,
+  speechSegments: ReadonlyArray<TimeInterval>,
+): number {
+  if (minAllowedStartMs >= baseStartMs || speechSegments.length === 0) {
+    return baseStartMs;
+  }
+
+  const hardMinMs = Math.max(minAllowedStartMs, baseStartMs - MAX_PAREN_EXTENSION_MS);
+  let curStart = baseStartMs;
+
+  for (let i = speechSegments.length - 1; i >= 0; i--) {
+    const seg = speechSegments[i];
+    if (!seg) continue;
+    if (seg.startMs >= curStart) continue;
+    if (seg.endMs <= hardMinMs) break;
+
+    const gap = Math.max(0, curStart - seg.endMs);
+    const touchesPrev = seg.startMs < minAllowedStartMs;
+    const maxPause = touchesPrev
+      ? MAX_PAREN_TOUCHING_PAUSE_MS
+      : MAX_PAREN_SPEECH_PAUSE_MS;
+    if (gap > maxPause) {
+      break;
+    }
+
+    const clippedStart = Math.max(hardMinMs, seg.startMs);
+    const clippedEnd = Math.min(curStart, seg.endMs);
+    const clippedDur = clippedEnd - clippedStart;
+    const minDur = touchesPrev
+      ? MIN_TOUCHING_PAREN_SPEECH_MS
+      : MIN_STANDALONE_PAREN_SPEECH_MS;
+
+    if (clippedDur < minDur) {
+      if (touchesPrev) {
+        break;
+      }
+      continue;
+    }
+
+    curStart = clippedStart;
+  }
+
+  return curStart;
+}
 
 function computeNoiseFloor(rmsLinear?: Float32Array): number {
   if (!rmsLinear || rmsLinear.length === 0) return 0.006;
@@ -280,6 +433,7 @@ export function refineAlignmentBoundaries(
   const frameMs = audio.vad?.frameMs ?? audio.rms?.strideMs ?? 20;
   const noiseFloor = computeNoiseFloor(rmsLinear);
   const energyThresh = Math.max(noiseFloor * 1.6, 0.008);
+  const speechSegments = collectSpeechSegments(audio, energyThresh);
 
   // Pre-fill placeholders for unaligned cues so every cue sits monotonically in [0, durationMs]
   const workingRaw = rawCues.map((c) => ({ ...c }));
@@ -317,7 +471,7 @@ export function refineAlignmentBoundaries(
       const mid = Math.round((prevRawEnd + cur.rawStartMs) / 2);
       refinedStarts[i] = Math.max(0, Math.min(durationMs, mid + Math.ceil(minGapMs / 2)));
     } else {
-      refinedStarts[i] = Math.min(
+      let startMs = Math.min(
         durationMs,
         resolveOnsetStartMs(
           cur.rawStartMs,
@@ -329,10 +483,26 @@ export function refineAlignmentBoundaries(
           energyThresh,
         ),
       );
+      if (
+        cur.hasIgnoredLeadingParen &&
+        cur.rawEndMs > cur.rawStartMs &&
+        cur.score > -50
+      ) {
+        const leadMinStart =
+          i > 0
+            ? Math.min(startMs, prevRawEnd + TAIL_PRONUNCIATION_SCAN_MS + minGapMs)
+            : 0;
+        startMs = resolveSpokenParenLeadStartMs(
+          startMs,
+          leadMinStart,
+          speechSegments,
+        );
+      }
+      refinedStarts[i] = startMs;
     }
   }
 
-  // Pass 2: Full pronunciation tail (+60ms RMS scan) + silence hold (tailHoldMs) + gap bridging (<= bridgeGapMs)
+  // Pass 2: Full pronunciation tail (+60ms RMS scan) + spoken paren citation absorption + silence hold (tailHoldMs) + gap bridging (<= bridgeGapMs)
   // Strictly clamped <= nextStartMs - minGapMs and <= durationMs
   const refinedEnds = new Array<number>(workingRaw.length).fill(0);
   for (let i = 0; i < workingRaw.length; i++) {
@@ -345,7 +515,7 @@ export function refineAlignmentBoundaries(
         ? Math.min(durationMs, nextStartMs - minGapMs)
         : durationMs;
 
-    const acousticEndMs = resolveAcousticTailEndMs(
+    let acousticEndMs = resolveAcousticTailEndMs(
       cur.rawEndMs,
       maxEndMs,
       frameMs,
@@ -353,6 +523,18 @@ export function refineAlignmentBoundaries(
       speechProb20ms,
       energyThresh,
     );
+
+    if (
+      cur.hasIgnoredTrailingParen &&
+      cur.rawEndMs > cur.rawStartMs &&
+      cur.score > -50
+    ) {
+      acousticEndMs = resolveSpokenParenTailEndMs(
+        acousticEndMs,
+        maxEndMs,
+        speechSegments,
+      );
+    }
 
     let targetEndMs = acousticEndMs + tailHoldMs;
     if (i < workingRaw.length - 1) {
